@@ -1,3 +1,6 @@
+pub mod admin_role;
+pub mod admin_role_scope;
+pub mod admin_user;
 pub mod archived_response;
 pub mod archived_thread;
 pub mod authed_token;
