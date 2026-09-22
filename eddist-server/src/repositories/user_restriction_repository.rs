@@ -54,9 +54,9 @@ impl UserRestrictionRepository for UserRestrictionRepositoryImpl {
                     rule_type,
                     target: row.target.parse().map_err(anyhow::Error::msg)?,
                     rule_value: row.rule_value,
-                    expires_at: row.expires_at.map(|dt| dt.and_utc()),
-                    created_at: row.created_at.and_utc(),
-                    updated_at: row.updated_at.and_utc(),
+                    expires_at: row.expires_at,
+                    created_at: row.created_at,
+                    updated_at: row.updated_at,
                     created_by_email: row.created_by_email,
                 })
             })

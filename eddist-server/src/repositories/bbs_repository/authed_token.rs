@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use eddist_core::domain::ip_addr::{IpAddr, ReducedIpAddr};
 use eddist_entity::{authed_token, db_time::truncate_to_millis};
 use sea_orm::{
@@ -124,7 +124,7 @@ impl AuthedTokenRepository for BbsRepositoryImpl {
             asn_num: Set(token.asn_num),
             writing_ua: Set(token.writing_ua),
             auth_code: Set(token.auth_code),
-            created_at: Set(truncate_to_millis(token.created_at.naive_utc())),
+            created_at: Set(truncate_to_millis(token.created_at)),
             validity: Set(false),
             author_id_seed: Set(token.author_id_seed),
             require_user_registration: Set(token.require_user_registration),
@@ -148,7 +148,7 @@ impl AuthedTokenRepository for BbsRepositoryImpl {
             .col_expr(Column::AuthedUa, Expr::value(authed_ua))
             .col_expr(
                 Column::AuthedAt,
-                Expr::value(truncate_to_millis(authed_time.naive_utc())),
+                Expr::value(truncate_to_millis(authed_time)),
             )
             .col_expr(Column::AdditionalInfo, Expr::value(additional_info))
             .filter(Column::Token.eq(token))
@@ -165,7 +165,7 @@ impl AuthedTokenRepository for BbsRepositoryImpl {
         authed_token::Entity::update_many()
             .col_expr(
                 authed_token::Column::LastWroteAt,
-                Expr::value(truncate_to_millis(last_wrote.naive_utc())),
+                Expr::value(truncate_to_millis(last_wrote)),
             )
             .filter(authed_token::Column::Id.eq(token_id))
             .exec(&self.db)
@@ -223,10 +223,10 @@ struct SelectionAuthedToken {
     writing_ua: String,
     authed_ua: Option<String>,
     auth_code: String,
-    created_at: NaiveDateTime,
-    authed_at: Option<NaiveDateTime>,
+    created_at: DateTime<Utc>,
+    authed_at: Option<DateTime<Utc>>,
     validity: bool,
-    last_wrote_at: Option<NaiveDateTime>,
+    last_wrote_at: Option<DateTime<Utc>>,
     author_id_seed: Vec<u8>,
     require_user_registration: bool,
     registered_user_id: Option<Uuid>,
@@ -244,10 +244,10 @@ impl SelectionAuthedToken {
             writing_ua: self.writing_ua,
             authed_ua: self.authed_ua,
             auth_code: self.auth_code,
-            created_at: self.created_at.and_utc(),
-            authed_at: self.authed_at.map(|x| x.and_utc()),
+            created_at: self.created_at,
+            authed_at: self.authed_at,
             validity: self.validity,
-            last_wrote_at: self.last_wrote_at.map(|x| x.and_utc()),
+            last_wrote_at: self.last_wrote_at,
             author_id_seed: self.author_id_seed,
             require_user_registration: self.require_user_registration,
             registered_user_id: self.registered_user_id,

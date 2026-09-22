@@ -253,7 +253,7 @@ async fn lookup(
                 return None;
             }
             Some(LookupPost {
-                posted_at: to_ja_datetime(candidate.created_at.and_utc()),
+                posted_at: to_ja_datetime(candidate.created_at),
                 thread_number: candidate.thread_number?,
                 title: candidate.title?,
                 name: candidate

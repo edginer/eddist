@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{DateTime, NaiveDate, Utc};
 use eddist_entity::{
     archived_response, archived_thread, daily_response_lookup as lookup, response, thread,
 };
@@ -15,7 +15,7 @@ pub(crate) struct ResponseLookupRepository(DatabaseConnection);
 
 #[derive(FromQueryResult)]
 pub(crate) struct LookupCandidate {
-    pub(crate) created_at: NaiveDateTime,
+    pub(crate) created_at: DateTime<Utc>,
     pub(crate) thread_number: Option<i64>,
     pub(crate) title: Option<String>,
     pub(crate) is_abone: Option<bool>,

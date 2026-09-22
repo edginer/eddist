@@ -34,7 +34,7 @@ struct NoticeListRow {
     id: Uuid,
     slug: String,
     title: String,
-    published_at: chrono::NaiveDateTime,
+    published_at: chrono::DateTime<chrono::Utc>,
 }
 
 fn published_notices() -> sea_orm::Select<notice::Entity> {
@@ -76,7 +76,7 @@ impl NoticeRepository for NoticeRepositoryImpl {
                 id: row.id,
                 slug: row.slug,
                 title: row.title,
-                published_at: row.published_at,
+                published_at: row.published_at.naive_utc(),
             })
             .collect())
     }
@@ -91,9 +91,9 @@ impl NoticeRepository for NoticeRepositoryImpl {
                 slug: row.slug,
                 title: row.title,
                 content: row.content,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                published_at: row.published_at,
+                created_at: row.created_at.naive_utc(),
+                updated_at: row.updated_at.naive_utc(),
+                published_at: row.published_at.naive_utc(),
                 author_email: row.author_email,
                 hide_from_list: row.hide_from_list,
             }))

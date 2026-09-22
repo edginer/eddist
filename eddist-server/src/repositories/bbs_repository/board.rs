@@ -45,8 +45,8 @@ fn into_board_info(row: board_info::Model) -> BoardInfo {
         max_response_body_lines: row.max_response_body_lines,
         threads_archive_cron: row.threads_archive_cron,
         threads_archive_trigger_thread_count: row.threads_archive_trigger_thread_count,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
+        created_at: row.created_at.naive_utc(),
+        updated_at: row.updated_at.naive_utc(),
         read_only: row.read_only,
         force_metadent_type: row.force_metadent_type,
         enable_1001_message: row.enable_1001_message,
@@ -92,8 +92,8 @@ impl BoardRepository for BbsRepositoryImpl {
                 id: row.id,
                 name: row.name,
                 word: row.word,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
+                created_at: row.created_at.naive_utc(),
+                updated_at: row.updated_at.naive_utc(),
             })
             .collect())
     }
@@ -115,8 +115,8 @@ impl BoardRepository for BbsRepositoryImpl {
                 name: row.name,
                 password_hash: row.password_hash,
                 description: row.description,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
+                created_at: row.created_at.naive_utc(),
+                updated_at: row.updated_at.naive_utc(),
             }))
     }
 }

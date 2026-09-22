@@ -28,8 +28,8 @@ impl TermsRepository for TermsRepositoryImpl {
             .map(|row| Terms {
                 id: row.id,
                 content: row.content,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
+                created_at: row.created_at.naive_utc(),
+                updated_at: row.updated_at.naive_utc(),
                 updated_by: row.updated_by,
             }))
     }

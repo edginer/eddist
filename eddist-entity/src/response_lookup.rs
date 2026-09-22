@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use eddist_core::server_settings::{
     AuthorIdSearchMode, KEY_AUTHOR_ID_SEARCH_MODE, KEY_ENABLE_IDP_LINKING,
 };
@@ -28,7 +28,7 @@ struct LookupEntry {
     response_id: Uuid,
     board_id: Uuid,
     author_id: [u8; 9],
-    created_at: NaiveDateTime,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Clone)]
@@ -60,7 +60,7 @@ impl ResponseLookupBuffer {
             response_id,
             board_id,
             author_id,
-            created_at: truncate_to_millis(created_at.naive_utc()),
+            created_at: truncate_to_millis(created_at),
         });
     }
 
@@ -105,7 +105,7 @@ impl ResponseLookupBuffer {
 
             for post in batch {
                 insert.values_panic([
-                    (post.created_at + TimeDelta::hours(9)).date().into(),
+                    (post.created_at + TimeDelta::hours(9)).date_naive().into(),
                     post.board_id.into(),
                     post.author_id.to_vec().into(),
                     post.created_at.into(),

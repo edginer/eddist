@@ -324,8 +324,8 @@ fn assemble_user_from_user_idp_rows(user_idp_rows: Vec<UserIdpSelection>) -> Opt
                     idp_name: row.idp_name,
                     idp_display_name: row.idp_display_name,
                     idp_sub: row.idp_sub,
-                    created_at: row.idp_bind_created_at,
-                    updated_at: row.idp_bind_updated_at,
+                    created_at: row.idp_bind_created_at.naive_utc(),
+                    updated_at: row.idp_bind_updated_at.naive_utc(),
                 });
             } else {
                 acc = Some(User {
@@ -337,11 +337,11 @@ fn assemble_user_from_user_idp_rows(user_idp_rows: Vec<UserIdpSelection>) -> Opt
                         idp_name: row.idp_name,
                         idp_display_name: row.idp_display_name,
                         idp_sub: row.idp_sub,
-                        created_at: row.idp_bind_created_at,
-                        updated_at: row.idp_bind_updated_at,
+                        created_at: row.idp_bind_created_at.naive_utc(),
+                        updated_at: row.idp_bind_updated_at.naive_utc(),
                     }],
-                    created_at: row.user_created_at,
-                    updated_at: row.user_updated_at,
+                    created_at: row.user_created_at.naive_utc(),
+                    updated_at: row.user_updated_at.naive_utc(),
                 });
             }
             acc
@@ -353,14 +353,14 @@ struct UserIdpSelection {
     pub user_id: Uuid,
     pub user_name: String,
     pub user_enabled: bool,
-    pub user_created_at: chrono::NaiveDateTime,
-    pub user_updated_at: chrono::NaiveDateTime,
+    pub user_created_at: chrono::DateTime<chrono::Utc>,
+    pub user_updated_at: chrono::DateTime<chrono::Utc>,
     pub idp_id: Uuid,
     pub idp_name: String,
     pub idp_display_name: String,
     pub idp_sub: String,
-    pub idp_bind_created_at: chrono::NaiveDateTime,
-    pub idp_bind_updated_at: chrono::NaiveDateTime,
+    pub idp_bind_created_at: chrono::DateTime<chrono::Utc>,
+    pub idp_bind_updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, Clone)]

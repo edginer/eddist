@@ -10,7 +10,7 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub author_id: Vec<u8>,
     #[sea_orm(primary_key, auto_increment = false)]
-    pub created_at: DateTime,
+    pub created_at: DateTimeUtc,
     #[sea_orm(primary_key, auto_increment = false)]
     pub response_id: Uuid,
 }
