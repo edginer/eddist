@@ -7,7 +7,7 @@ use eddist_entity::{
 };
 use sea_orm::sea_query::{Expr, Func, LockType, Order, Query};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, ExprTrait,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, ExprTrait,
     QueryFilter, QueryOrder, QuerySelect, QueryTrait, TransactionTrait,
 };
 use uuid::Uuid;
@@ -37,12 +37,24 @@ impl Repository {
     ) -> anyhow::Result<u64> {
         use daily_response_lookup::Column;
 
-        let delete = Query::delete()
-            .from_table(daily_response_lookup::Entity)
-            .and_where(Expr::col(Column::DayJst).lt(day))
-            .order_by(Column::DayJst, Order::Asc)
-            .limit(limit)
-            .to_owned();
+        let mut delete = Query::delete();
+        delete.from_table(daily_response_lookup::Entity);
+        if self.0.get_database_backend() == DbBackend::Postgres {
+            // PostgreSQL has no DELETE ... LIMIT.
+            let batch = Query::select()
+                .column("ctid")
+                .from(daily_response_lookup::Entity)
+                .and_where(Expr::col(Column::DayJst).lt(day))
+                .order_by(Column::DayJst, Order::Asc)
+                .limit(limit)
+                .to_owned();
+            delete.and_where(Expr::col("ctid").in_subquery(batch));
+        } else {
+            delete
+                .and_where(Expr::col(Column::DayJst).lt(day))
+                .order_by(Column::DayJst, Order::Asc)
+                .limit(limit);
+        }
         Ok(self.0.execute(&delete).await?.rows_affected())
     }
 }
