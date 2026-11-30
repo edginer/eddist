@@ -260,6 +260,171 @@ async fn test_idp_callback_separates_rejection_from_internal_failure() {
     assert_eq!(request().await.status_code(), 500);
 }
 
+#[tokio::test]
+async fn test_user_login_registers_unregistered_identity() {
+    use axum::{
+        Form, Json, Router,
+        routing::{get, post},
+    };
+    use eddist_core::redis_keys::user_registration_rate_limit_key;
+    use serde_json::json;
+
+    const CLIENT_ID: &str = "test-client";
+    const CLIENT_SECRET: &str = "test-secret";
+    let ctx = TestContext::with_server_settings(&[("user.enable_idp_linking", "true")]).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let discovery = json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "jwks_uri": format!("{issuer}/jwks"),
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["HS256"],
+    });
+    let app = Router::new()
+        .route("/.well-known/openid-configuration", get(move || async { Json(discovery) }))
+        .route("/jwks", get(|| async { Json(json!({ "keys": [] })) }))
+        .route("/token", post({
+            let issuer = issuer.clone();
+            move |Form(form): Form<std::collections::HashMap<String, String>>| {
+                let issuer = issuer.clone();
+                async move {
+                    let (nonce, subject) = form["code"].split_once(':').unwrap();
+                    let now = chrono::Utc::now().timestamp();
+                    let claims = json!({
+                        "iss": issuer, "aud": CLIENT_ID, "sub": subject,
+                        "preferred_username": subject,
+                        "iat": now, "exp": now + 600, "nonce": nonce,
+                    });
+                    let id_token = jsonwebtoken::encode(
+                        &jsonwebtoken::Header::default(),
+                        &claims,
+                        &jsonwebtoken::EncodingKey::from_secret(CLIENT_SECRET.as_bytes()),
+                    ).unwrap();
+                    Json(json!({ "access_token": "test-token", "token_type": "Bearer", "id_token": id_token }))
+                }
+            }
+        }));
+    let idp_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    sqlx::query(
+        "INSERT INTO idps (id, idp_name, idp_display_name, oidc_config_url, client_id, client_secret, enabled)
+         VALUES (UUID_TO_BIN(UUID()), 'test', 'Test', ?, ?, ?, TRUE)",
+    )
+    .bind(&issuer).bind(CLIENT_ID).bind(CLIENT_SECRET).execute(&ctx.pool).await.unwrap();
+    let (token_id, token) = create_test_authed_token(&ctx.pool, "192.0.2.1", "first").await;
+    let (other_token_id, other_token) =
+        create_test_authed_token(&ctx.pool, "192.0.2.2", "second").await;
+
+    let login = async |subject: &str, browser_token: Option<&str>| {
+        let redirect = ctx.server.get("/user/login/authz/idp/test").await;
+        assert_eq!(redirect.status_code(), 302, "{}", redirect.text());
+        let auth = url::Url::parse(redirect.header("location").to_str().unwrap()).unwrap();
+        let query: std::collections::HashMap<_, _> = auth.query_pairs().collect();
+        let state = &query["state"];
+        let nonce = &query["nonce"];
+        let mut cookies = format!("user-login-state-id={state}");
+        if let Some(token) = browser_token {
+            cookies.push_str(&format!("; edge-token={token}"));
+        }
+        ctx.server
+            .get(&format!(
+                "/user/auth/callback?state={state}&code={nonce}:{subject}"
+            ))
+            .add_header("cookie", cookies)
+            .await
+    };
+
+    let count_users = async || -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap()
+    };
+    let token_owner = async |id: uuid::Uuid| -> Option<uuid::Uuid> {
+        sqlx::query_scalar("SELECT registered_user_id FROM authed_tokens WHERE id = ?")
+            .bind(id)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap()
+    };
+    let token_owner_by_value = async |token: &str| -> Option<uuid::Uuid> {
+        sqlx::query_scalar("SELECT registered_user_id FROM authed_tokens WHERE token = ?")
+            .bind(token)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap()
+    };
+
+    assert_eq!(login("first-user", None).await.status_code(), 400);
+    assert_eq!(count_users().await, 0);
+
+    let board_id = create_test_board(&ctx.pool, "regquota", "登録板").await;
+    create_test_thread(&ctx.pool, board_id, 1333333334, "登録", token_id).await;
+    for _ in 0..5 {
+        let body = post_response(&ctx, "regquota", 1333333334, &token, "!userreg").await;
+        assert!(body.contains("E-UserRegTempUrl"), "{body}");
+    }
+
+    let response = login("first-user", Some(&token)).await;
+    assert_eq!(response.status_code(), 302, "{}", response.text());
+    assert_eq!(response.header("location"), "/user/");
+    assert_eq!(response.cookie("edge-token").value(), token);
+    let user_id = token_owner(token_id).await.unwrap();
+    let session_user: String = ctx
+        .redis_conn
+        .clone()
+        .get(eddist_core::redis_keys::user_session_key(
+            response.cookie("user-sid").value(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(session_user, user_id.to_string());
+
+    let existing = login("first-user", Some(&other_token)).await;
+    assert_eq!(existing.status_code(), 302, "{}", existing.text());
+    assert_eq!(existing.cookie("edge-token").value(), other_token);
+    assert_eq!(token_owner(other_token_id).await, Some(user_id));
+    assert_eq!(login("first-user", None).await.status_code(), 302);
+
+    let quota_key = user_registration_rate_limit_key("localhost");
+    let used: i64 = ctx.redis_conn.clone().get(&quota_key).await.unwrap();
+    assert_eq!(used, 1);
+    ctx.redis_conn
+        .clone()
+        .set::<_, _, ()>(&quota_key, 5)
+        .await
+        .unwrap();
+    let (limited_id, limited) = create_test_authed_token(&ctx.pool, "192.0.2.4", "limited").await;
+    assert_eq!(
+        login("second-user", Some(&limited)).await.status_code(),
+        429
+    );
+    assert_eq!(count_users().await, 1);
+    assert_eq!(token_owner(limited_id).await, None);
+
+    ctx.redis_conn
+        .clone()
+        .del::<_, ()>(&quota_key)
+        .await
+        .unwrap();
+    let response = login("second-user", Some(&limited)).await;
+    assert_eq!(response.status_code(), 302, "{}", response.text());
+    let second_user_id = token_owner(limited_id).await.unwrap();
+
+    let switched = login("second-user", Some(&token)).await;
+    assert_eq!(switched.status_code(), 302, "{}", switched.text());
+    let replacement = switched.cookie("edge-token");
+    assert_ne!(replacement.value(), token);
+    assert_eq!(
+        token_owner_by_value(replacement.value()).await,
+        Some(second_user_id)
+    );
+    assert_eq!(token_owner(token_id).await, Some(user_id));
+    idp_server.abort();
+}
+
 /// Test 1: GET thread list via HTTP
 #[tokio::test]
 async fn test_get_thread_list() {

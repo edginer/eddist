@@ -75,7 +75,7 @@ function TopPage({
               ユーザーページ
             </a>
             <p className="text-left py-2 lg:text-lg">
-              ユーザー登録を行うには書き込みを行う必要があります
+              書き込み認証済みのブラウザでログインすると、ユーザー登録されます。
             </p>
           </section>
         )}

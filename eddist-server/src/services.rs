@@ -211,7 +211,7 @@ impl<
                 user_repo.clone(),
                 bbs_repo.clone(),
                 sessions.clone(),
-                auth_state,
+                auth_state.clone(),
                 oidc_state.clone(),
             ),
             user_reg_idp_redirection: UserRegIdpRedirectionService::new(
@@ -224,6 +224,7 @@ impl<
                 sessions.clone(),
                 oidc_state.clone(),
                 ctx.oidc_clients.clone(),
+                auth_state,
             ),
             user_page: UserPageService::new(user_repo.clone(), sessions.clone()),
             user_login_page: UserLoginPageService::new(

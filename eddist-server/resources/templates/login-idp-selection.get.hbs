@@ -43,6 +43,7 @@
 </head>
 <body>
     <h1>ログインに利用するサービスを選択してください</h1>
+    <p>書き込み認証済みのブラウザで未登録のアカウントを選ぶと、そのアカウントで新規登録され、このブラウザの書き込み認証が紐付きます。</p>
     <div class="idp-container">
         {{#each available_idps}}
             <button class="idp-button" onclick="redirectToIdP('{{idp_name}}')">

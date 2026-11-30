@@ -50,6 +50,10 @@ pub fn user_login_oauth2_authreq_key(state_id: &str) -> String {
     format!("userlogin:oauth2:authreq:{state_id}")
 }
 
+pub fn user_registration_rate_limit_key(reduced_ip: &str) -> String {
+    format!("userreg:rate_limit:{reduced_ip}")
+}
+
 pub fn email_auth_used_key(token: &str) -> String {
     format!("resp:email_auth_used:{token}")
 }
