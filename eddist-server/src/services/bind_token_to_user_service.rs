@@ -3,20 +3,27 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::{
-    repositories::user_repository::UserRepository, stores::user_session_store::UserSessionStore,
+    repositories::user_repository::UserRepository,
+    stores::{auth_state_store::AuthStateStore, user_session_store::UserSessionStore},
 };
 
-use super::AppService;
+use super::{AppService, validation::is_user_restricted};
 
 #[derive(Clone)]
 pub struct BindTokenToUserService<U: UserRepository> {
     user_repo: U,
     sessions: Arc<dyn UserSessionStore>,
+    auth_state: Arc<dyn AuthStateStore>,
 }
 
 impl<U: UserRepository + Clone> BindTokenToUserService<U> {
-    pub fn new(user_repo: U, sessions: Arc<dyn UserSessionStore>) -> Self {
+    pub fn new(
+        user_repo: U,
+        sessions: Arc<dyn UserSessionStore>,
+        auth_state: Arc<dyn AuthStateStore>,
+    ) -> Self {
         Self {
+            auth_state,
             user_repo,
             sessions,
         }
@@ -42,6 +49,14 @@ impl<U: UserRepository + Clone> AppService<BindTokenToUserServiceInput, ()>
             .await?
         {
             // Already bound, no need to re-bind
+            return Ok(());
+        }
+
+        if is_user_restricted(&self.user_repo, self.auth_state.as_ref(), user_id).await? {
+            log::info!(
+                "Skipped auto-binding token {} to restricted user {user_id}",
+                input.authed_token_id
+            );
             return Ok(());
         }
 

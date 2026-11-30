@@ -165,9 +165,15 @@ sequenceDiagram
         Eddist->>User: Show error message (account disabled)
     else Registered and enabled
         DB->>Eddist: Return user
-        opt Browser has an unbound edge-token cookie
+        Eddist->>DB: Check the user's bound tokens for revocation or require_reauth
+        Eddist->>Redis: Check the user's bound tokens for suspension
+        alt Any bound token is restricted
+            Note over Eddist: Sign in without binding or issuing an edge-token
+        else Browser has an unbound edge-token cookie
             Eddist->>DB: Validate edge-token exists, is valid, and not yet bound to any user
             Eddist->>DB: Bind browser's edge-token to user <br> (bind_user_authed_token with SELECT FOR UPDATE)
+        else Otherwise
+            Eddist->>DB: Create and bind a new activated edge-token
         end
         Eddist->>Eddist: Derive user session ID (SHA-256 of sub + nonce)
         Eddist->>Redis: Store user session <br> (set user:session:{user_sid} → user_id, TTL: 365 days)

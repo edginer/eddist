@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use eddist_entity::{authed_token, idp, user, user_authed_token, user_idp_binding};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
     FromQueryResult, IsolationLevel, JoinType, Order, QueryFilter, QueryOrder, QuerySelect,
     RelationTrait, TransactionTrait,
     sea_query::{Expr, InsertStatement, NullOrdering, Query},
@@ -20,6 +20,7 @@ pub trait UserRepository: Send + Sync + 'static {
         idp_sub: &str,
     ) -> anyhow::Result<Option<User>>;
     async fn get_all_authed_tokens_by_user_id(&self, user_id: Uuid) -> anyhow::Result<Vec<Uuid>>;
+    async fn has_revoked_or_reauth_token(&self, user_id: Uuid) -> anyhow::Result<bool>;
     async fn get_valid_authed_token_by_user_id(
         &self,
         user_id: Uuid,
@@ -222,6 +223,26 @@ impl UserRepository for UserRepositoryImpl {
             .into_tuple::<Uuid>()
             .all(&self.db)
             .await?)
+    }
+
+    async fn has_revoked_or_reauth_token(&self, user_id: Uuid) -> anyhow::Result<bool> {
+        Ok(authed_token::Entity::find()
+            .select_only()
+            .column(authed_token::Column::Id)
+            .join(
+                JoinType::InnerJoin,
+                authed_token::Relation::UserAuthedToken.def(),
+            )
+            .filter(user_authed_token::Column::UserId.eq(user_id))
+            .filter(
+                Condition::any()
+                    .add(authed_token::Column::Validity.eq(false))
+                    .add(authed_token::Column::RequireReauth.eq(true)),
+            )
+            .into_tuple::<Uuid>()
+            .one(&self.db)
+            .await?
+            .is_some())
     }
 
     async fn get_valid_authed_token_by_user_id(

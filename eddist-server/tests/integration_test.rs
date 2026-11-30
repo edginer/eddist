@@ -266,7 +266,7 @@ async fn test_user_login_registers_unregistered_identity() {
         Form, Json, Router,
         routing::{get, post},
     };
-    use eddist_core::redis_keys::user_registration_rate_limit_key;
+    use eddist_core::redis_keys::{authed_token_suspended_key, user_registration_rate_limit_key};
     use serde_json::json;
 
     const CLIENT_ID: &str = "test-client";
@@ -422,6 +422,60 @@ async fn test_user_login_registers_unregistered_identity() {
         Some(second_user_id)
     );
     assert_eq!(token_owner(token_id).await, Some(user_id));
+
+    let sets_edge_token = |response: &axum_test::TestResponse| {
+        response
+            .cookies()
+            .iter()
+            .any(|cookie| cookie.name() == "edge-token")
+    };
+    let unrestricted = login("first-user", None).await;
+    assert!(sets_edge_token(&unrestricted));
+    let first_sid = unrestricted.cookie("user-sid").value().to_string();
+
+    let suspended_key = authed_token_suspended_key(&token_id.to_string());
+    ctx.redis_conn
+        .clone()
+        .set::<_, _, ()>(&suspended_key, 1)
+        .await
+        .unwrap();
+    let suspended = login("first-user", None).await;
+    assert_eq!(suspended.status_code(), 302, "{}", suspended.text());
+    assert!(!sets_edge_token(&suspended));
+    let (fresh_id, fresh) = create_test_authed_token(&ctx.pool, "192.0.2.5", "fresh").await;
+    let body = post_response(&ctx, "regquota", 1333333334, &fresh, "!userreg").await;
+    let path = &body.split("/user/register/").nth(1).unwrap()[..5];
+    let temp_url = ctx
+        .server
+        .get(&format!("/user/register/{path}"))
+        .add_header("cookie", format!("user-sid={first_sid}"))
+        .await;
+    assert_eq!(temp_url.status_code(), 403, "{}", temp_url.text());
+    assert!(token_owner(fresh_id).await.is_none());
+    ctx.redis_conn
+        .clone()
+        .del::<_, ()>(&suspended_key)
+        .await
+        .unwrap();
+
+    for (restrict, restore) in [
+        (
+            "UPDATE authed_tokens SET require_reauth = TRUE WHERE id = ?",
+            "UPDATE authed_tokens SET require_reauth = FALSE WHERE id = ?",
+        ),
+        (
+            "UPDATE authed_tokens SET validity = FALSE WHERE id = ?",
+            "UPDATE authed_tokens SET validity = TRUE WHERE id = ?",
+        ),
+    ] {
+        let update = |sql: &'static str| sqlx::query(sql).bind(other_token_id).execute(&ctx.pool);
+        update(restrict).await.unwrap();
+        let restricted = login("first-user", None).await;
+        assert_eq!(restricted.status_code(), 302, "{}", restricted.text());
+        assert!(!sets_edge_token(&restricted), "{restrict}");
+        update(restore).await.unwrap();
+    }
+    assert!(sets_edge_token(&login("first-user", None).await));
     idp_server.abort();
 }
 
