@@ -17,6 +17,19 @@ use crate::domain::service::bbscgi_user_reg_temp_url_service::{
     UserRegUrlKind, create_userreg_temp_url,
 };
 
+pub(super) async fn find_unbound_active_token(
+    repo: &impl BbsRepository,
+    auth_state: &dyn AuthStateStore,
+    browser_token: &str,
+) -> anyhow::Result<Option<AuthedToken>> {
+    let Some(token) = repo.get_authed_token(browser_token).await?.filter(|token| {
+        token.validity && !token.require_reauth && token.registered_user_id.is_none()
+    }) else {
+        return Ok(None);
+    };
+    Ok((!auth_state.is_token_suspended(token.id).await).then_some(token))
+}
+
 /// Returns `Some(err)` if `body` is a `!userreg` command and execution should halt,
 /// `None` if the command is not triggered.
 pub async fn check_userreg(

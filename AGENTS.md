@@ -150,7 +150,7 @@ npx openapi-typescript eddist-admin/openapi.json -o eddist-admin/client/app/open
 ```
 
 ### Redis Key Naming
-Canonical key constructors are in `eddist-server/src/utils.rs` under `pub(crate) mod redis`. Always use these functions rather than constructing keys inline.
+Canonical key constructors are in `eddist-core/src/redis_keys.rs` (`eddist_core::redis_keys`). Always use these functions rather than constructing keys inline.
 
 ## Agent Configuration
 

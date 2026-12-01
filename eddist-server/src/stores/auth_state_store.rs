@@ -1,24 +1,33 @@
 use eddist_core::redis_keys::{
     authed_token_suspended_key, email_auth_used_key, reauth_lock_key, reauth_temp_key,
-    user_reg_temp_url_register_key,
+    user_reg_temp_url_register_key, user_registration_rate_limit_key,
 };
 use rand::RngExt;
 use redis::{AsyncCommands, aio::ConnectionManager};
 use uuid::Uuid;
 
-use crate::domain::{
-    service::bbscgi_user_reg_temp_url_service::{USER_REG_TEMP_URL_LEN, generate_random_string},
-    user::user_reg_state::TempUrlRegistrationRecord,
+use crate::{
+    domain::{
+        service::bbscgi_user_reg_temp_url_service::{
+            USER_REG_TEMP_URL_LEN, generate_random_string,
+        },
+        user::user_reg_state::TempUrlRegistrationRecord,
+    },
+    utils::incr_fixed_window,
 };
 
 const REAUTH_CODE_TTL_SECS: u64 = 60 * 5;
 const USER_REG_TEMP_URL_TTL_SECS: u64 = 60 * 3;
 const EMAIL_AUTH_USED_TTL_SECS: u64 = 60 * 60 * 24 * 30;
+const USER_REGISTRATION_QUOTA: i64 = 5;
+const USER_REGISTRATION_WINDOW_SECS: i64 = 60 * 60;
 
 #[async_trait::async_trait]
 pub trait AuthStateStore: Send + Sync {
     /// A Redis failure counts as not suspended.
     async fn is_token_suspended(&self, authed_token_id: Uuid) -> bool;
+
+    async fn take_user_registration_quota(&self, reduced_ip: &str) -> anyhow::Result<bool>;
 
     /// Reuses the token's pending code (refreshing its TTL) so repeated posts keep at most
     /// two keys per token. Redis failures are ignored and still yield a code.
@@ -60,6 +69,16 @@ impl AuthStateStore for RedisAuthStateStore {
         conn.exists::<_, bool>(authed_token_suspended_key(&authed_token_id.to_string()))
             .await
             .unwrap_or(false)
+    }
+
+    async fn take_user_registration_quota(&self, reduced_ip: &str) -> anyhow::Result<bool> {
+        let count = incr_fixed_window(
+            &mut self.0.clone(),
+            &user_registration_rate_limit_key(reduced_ip),
+            USER_REGISTRATION_WINDOW_SECS,
+        )
+        .await?;
+        Ok(count <= USER_REGISTRATION_QUOTA)
     }
 
     async fn issue_reauth_code(&self, authed_token_id: Uuid) -> String {

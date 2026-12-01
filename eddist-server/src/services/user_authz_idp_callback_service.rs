@@ -21,11 +21,14 @@ use crate::{
         bbs_repository::{BbsRepository, CreatingAuthedToken},
         user_repository::{CreatingUser, UserRepository},
     },
-    stores::{oidc_state_store::OidcStateStore, user_session_store::UserSessionStore},
+    stores::{
+        auth_state_store::AuthStateStore, oidc_state_store::OidcStateStore,
+        user_session_store::UserSessionStore,
+    },
 };
-use eddist_core::utils::to_hex;
+use eddist_core::{domain::ip_addr::ReducedIpAddr, utils::to_hex};
 
-use super::AppService;
+use super::{AppService, validation::find_unbound_active_token};
 
 #[derive(Clone)]
 pub struct UserAuthzIdpCallbackService<U: UserRepository, B: BbsRepository> {
@@ -34,6 +37,7 @@ pub struct UserAuthzIdpCallbackService<U: UserRepository, B: BbsRepository> {
     sessions: Arc<dyn UserSessionStore>,
     oidc_state: Arc<dyn OidcStateStore>,
     oidc_clients: Arc<OidcClientRegistry>,
+    auth_state: Arc<dyn AuthStateStore>,
 }
 
 impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackService<U, B> {
@@ -43,6 +47,7 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
         sessions: Arc<dyn UserSessionStore>,
         oidc_state: Arc<dyn OidcStateStore>,
         oidc_clients: Arc<OidcClientRegistry>,
+        auth_state: Arc<dyn AuthStateStore>,
     ) -> Self {
         Self {
             user_repo,
@@ -50,6 +55,7 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
             sessions,
             oidc_state,
             oidc_clients,
+            auth_state,
         }
     }
 }
@@ -66,17 +72,20 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone>
         &self,
         input: UserAuthzIdpCallbackServiceInput,
     ) -> Result<UserAuthzIdpCallbackServiceOutput, UserAuthzIdpCallbackError> {
-        let (user_sid, edge_token) = match input.callback_kind {
+        match input.callback_kind {
             CallbackKind::Register => {
                 let reg_state = self
                     .oidc_state
                     .take_user_reg_authreq(&input.state_id)
                     .await?
                     .ok_or(UserAuthzIdpCallbackError::StateNotFound)?;
-                let (user_sid, edge_token) = self
-                    .register_user_with_idp(reg_state, input.code, input.browser_edge_token)
-                    .await?;
-                (user_sid, edge_token)
+                self.register_user_with_idp(
+                    reg_state,
+                    input.code,
+                    input.browser_edge_token,
+                    &input.ip_addr,
+                )
+                .await
             }
             CallbackKind::Login => {
                 let login_state = self
@@ -84,25 +93,17 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone>
                     .take_user_login_authreq(&input.state_id)
                     .await?
                     .ok_or(UserAuthzIdpCallbackError::StateNotFound)?;
-                let (user_sid, edge_token) = self
-                    .login_user_with_idp(
-                        login_state,
-                        input.code,
-                        input.browser_edge_token,
-                        input.ip_addr,
-                        input.user_agent,
-                        input.asn_num,
-                    )
-                    .await?
-                    .ok_or(UserAuthzIdpCallbackError::UserNotFound)?;
-                (user_sid, edge_token)
+                self.login_user_with_idp(
+                    login_state,
+                    input.code,
+                    input.browser_edge_token,
+                    input.ip_addr,
+                    input.user_agent,
+                    input.asn_num,
+                )
+                .await
             }
-        };
-
-        Ok(UserAuthzIdpCallbackServiceOutput {
-            user_sid,
-            edge_token,
-        })
+        }
     }
 }
 
@@ -112,7 +113,8 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
         user_reg_state: UserRegState,
         code: String,
         browser_edge_token: Option<String>,
-    ) -> Result<(String, Option<String>), UserAuthzIdpCallbackError> {
+        ip_addr: &str,
+    ) -> Result<UserAuthzIdpCallbackServiceOutput, UserAuthzIdpCallbackError> {
         let edge_token = user_reg_state.edge_token.clone();
         let authed_token_id = user_reg_state.authed_token.clone();
 
@@ -154,30 +156,22 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
         );
         let authed_token_uuid = Uuid::parse_str(&authed_token_id)?;
 
-        let user_id = if let Some(u) = self
+        let user_id = if let Some(user) = self
             .user_repo
             .get_user_by_idp_sub(&idp.idp_name, &sub_hash)
             .await?
         {
-            // Already user is registered
-            bind_existing_user_token(&self.user_repo, &u, authed_token_uuid).await?;
-
-            u.id
+            bind_existing_user_token(&self.user_repo, &user, authed_token_uuid).await?;
+            user.id
         } else {
+            self.take_registration_quota(ip_addr).await?;
             let user_id = Uuid::now_v7();
-
             self.user_repo
                 .register_user_and_bind_token(
-                    CreatingUser {
-                        user_id,
-                        user_name: user_name_generator(),
-                        idp_id: idp.id,
-                        idp_sub: sub_hash,
-                    },
+                    new_user(user_id, idp.id, sub_hash),
                     authed_token_uuid,
                 )
                 .await?;
-
             user_id
         };
 
@@ -193,9 +187,7 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
                 .await?;
         }
 
-        let user_sid = self.sessions.create(user_id).await?;
-
-        Ok((user_sid, edge_token))
+        self.sign_in(user_id, edge_token).await
     }
 
     async fn login_user_with_idp(
@@ -206,7 +198,7 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
         ip_addr: String,
         user_agent: String,
         asn_num: i32,
-    ) -> Result<Option<(String, Option<String>)>, UserAuthzIdpCallbackError> {
+    ) -> Result<UserAuthzIdpCallbackServiceOutput, UserAuthzIdpCallbackError> {
         let (idp, idp_client) = self
             .oidc_clients
             .get(&user_login_state.idp_name, MetadataFreshness::Fresh)
@@ -244,53 +236,115 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
                 "user is disabled".to_string(),
             )),
             Some(user) => {
-                let user_sid = self.sessions.create(user.id).await?;
-
-                // Sweep browser token: try to bind the current browser's token if valid and
-                // unbound. Otherwise issue a fresh token for this browser session — the user's
-                // existing bound tokens likely belong to other browser sessions and should not
-                // be shared across them.
-                let edge_token = if let Some(browser_token) = browser_edge_token
-                    && let Ok(Some(token)) = self.bbs_repo.get_authed_token(&browser_token).await
-                    && token.validity
-                    && token.registered_user_id.is_none()
-                {
-                    self.user_repo
-                        .bind_user_authed_token(user.id, token.id)
-                        .await?;
-                    Some(browser_token)
-                } else {
-                    // No valid unbound browser token — create and activate a new one.
-                    // IDP authentication already serves as verification so the token is
-                    // immediately valid.
-                    let new_token = AuthedToken::new(ip_addr, user_agent.clone(), asn_num);
-                    let created_at = Utc::now();
-                    self.bbs_repo
-                        .create_authed_token(CreatingAuthedToken {
-                            id: new_token.id,
-                            token: new_token.token.clone(),
-                            origin_ip: new_token.origin_ip,
-                            asn_num: new_token.asn_num,
-                            writing_ua: new_token.writing_ua.clone(),
-                            auth_code: "000000".to_string(), // Use psuedo auth code since the token is valid immediately
-                            created_at,
-                            author_id_seed: new_token.author_id_seed,
-                            require_user_registration: false,
-                        })
-                        .await?;
-                    self.bbs_repo
-                        .activate_authed_status(&new_token.token, &user_agent, created_at, None)
-                        .await?;
-                    self.user_repo
-                        .bind_user_authed_token(user.id, new_token.id)
-                        .await?;
-                    Some(new_token.token)
-                };
-
-                Ok(Some((user_sid, edge_token)))
+                let edge_token = self
+                    .login_edge_token(user.id, browser_edge_token, ip_addr, user_agent, asn_num)
+                    .await?;
+                self.sign_in(user.id, Some(edge_token)).await
             }
-            None => Ok(None),
+            None if idp.enabled => {
+                let token = match browser_edge_token.as_deref() {
+                    Some(browser_token) => {
+                        find_unbound_active_token(
+                            &self.bbs_repo,
+                            self.auth_state.as_ref(),
+                            browser_token,
+                        )
+                        .await?
+                    }
+                    None => None,
+                }
+                .ok_or(UserAuthzIdpCallbackError::UserNotFound)?;
+
+                self.take_registration_quota(&ip_addr).await?;
+                let user_id = Uuid::now_v7();
+                self.user_repo
+                    .register_user_and_bind_token(new_user(user_id, idp.id, sub_hash), token.id)
+                    .await?;
+                self.sign_in(user_id, Some(token.token)).await
+            }
+            None => Err(UserAuthzIdpCallbackError::UserNotFound),
         }
+    }
+
+    /// Reuses the browser's token when it is valid and unbound; otherwise issues a new one,
+    /// since the user's other bound tokens belong to other browser sessions.
+    async fn login_edge_token(
+        &self,
+        user_id: Uuid,
+        browser_edge_token: Option<String>,
+        ip_addr: String,
+        user_agent: String,
+        asn_num: i32,
+    ) -> Result<String, UserAuthzIdpCallbackError> {
+        if let Some(browser_token) = browser_edge_token
+            && let Ok(Some(token)) = self.bbs_repo.get_authed_token(&browser_token).await
+            && token.validity
+            && token.registered_user_id.is_none()
+        {
+            self.user_repo
+                .bind_user_authed_token(user_id, token.id)
+                .await?;
+            return Ok(browser_token);
+        }
+
+        // The verified IdP account authenticates the new token, so it is valid immediately.
+        let new_token = AuthedToken::new(ip_addr, user_agent.clone(), asn_num);
+        let created_at = Utc::now();
+        self.bbs_repo
+            .create_authed_token(CreatingAuthedToken {
+                id: new_token.id,
+                token: new_token.token.clone(),
+                origin_ip: new_token.origin_ip,
+                asn_num: new_token.asn_num,
+                writing_ua: new_token.writing_ua,
+                auth_code: "000000".to_string(),
+                created_at,
+                author_id_seed: new_token.author_id_seed,
+                require_user_registration: false,
+            })
+            .await?;
+        self.bbs_repo
+            .activate_authed_status(&new_token.token, &user_agent, created_at, None)
+            .await?;
+        self.user_repo
+            .bind_user_authed_token(user_id, new_token.id)
+            .await?;
+        Ok(new_token.token)
+    }
+
+    async fn take_registration_quota(
+        &self,
+        ip_addr: &str,
+    ) -> Result<(), UserAuthzIdpCallbackError> {
+        let reduced_ip = ReducedIpAddr::from(ip_addr.to_owned()).to_string();
+        if !self
+            .auth_state
+            .take_user_registration_quota(&reduced_ip)
+            .await?
+        {
+            return Err(UserAuthzIdpCallbackError::RegistrationRateLimited);
+        }
+        Ok(())
+    }
+
+    async fn sign_in(
+        &self,
+        user_id: Uuid,
+        edge_token: Option<String>,
+    ) -> Result<UserAuthzIdpCallbackServiceOutput, UserAuthzIdpCallbackError> {
+        Ok(UserAuthzIdpCallbackServiceOutput {
+            user_sid: self.sessions.create(user_id).await?,
+            edge_token,
+        })
+    }
+}
+
+fn new_user(user_id: Uuid, idp_id: Uuid, idp_sub: String) -> CreatingUser {
+    CreatingUser {
+        user_id,
+        user_name: user_name_generator(),
+        idp_id,
+        idp_sub,
     }
 }
 
@@ -327,6 +381,8 @@ pub enum CallbackKind {
 pub enum UserAuthzIdpCallbackError {
     #[error("user not found")]
     UserNotFound,
+    #[error("too many user registration attempts")]
+    RegistrationRateLimited,
     #[error("authorization request state not found")]
     StateNotFound,
     #[error("callback rejected: {0}")]
@@ -339,7 +395,6 @@ impl_from_for_other!(UserAuthzIdpCallbackError: uuid::Error);
 
 pub struct UserAuthzIdpCallbackServiceOutput {
     pub user_sid: String,
-    /// The edge-token to set for the user (used in Register flow)
     pub edge_token: Option<String>,
 }
 

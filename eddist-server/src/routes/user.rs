@@ -436,6 +436,14 @@ async fn get_user_authz_idp_callback(
                 .body(Body::from("Failed to get user (maybe unregistered)"))
                 .unwrap();
         }
+        Err(UserAuthzIdpCallbackError::RegistrationRateLimited) => {
+            return Response::builder()
+                .header("Set-Cookie", reset_user_login_state_id_cookie().to_string())
+                .header("Set-Cookie", reset_userreg_state_id_cookie().to_string())
+                .status(429)
+                .body(Body::from("Too many user registration attempts"))
+                .unwrap();
+        }
         Err(
             e @ (UserAuthzIdpCallbackError::StateNotFound | UserAuthzIdpCallbackError::Rejected(_)),
         ) => {

@@ -152,7 +152,12 @@ sequenceDiagram
     Eddist->>IdP: Exchange authorization code for ID token
     IdP->>Eddist: Return ID token (w/ sub claim)
     Eddist->>DB: Look up user by IdP sub <br> (get_user_by_idp_sub)
-    alt Not registered
+    alt Unregistered and the browser token is eligible
+        Eddist->>Redis: Check the account creation quota for the client IP
+        Eddist->>DB: Create the user and bind the token in one transaction
+        Eddist->>Redis: Store user session
+        Eddist->>User: Redirect to /user/
+    else Unregistered and no eligible browser token
         DB->>Eddist: Not found
         Eddist->>User: Show error message (not registered)
     else Registered but disabled

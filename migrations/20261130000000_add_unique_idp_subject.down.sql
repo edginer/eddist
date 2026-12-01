@@ -1,0 +1,1 @@
+ALTER TABLE user_idp_bindings DROP INDEX uq_user_idp_bindings_idp_subject;
