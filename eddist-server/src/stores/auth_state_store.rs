@@ -27,6 +27,9 @@ pub trait AuthStateStore: Send + Sync {
     /// A Redis failure counts as not suspended.
     async fn is_token_suspended(&self, authed_token_id: Uuid) -> bool;
 
+    /// A Redis failure counts as not suspended.
+    async fn is_any_token_suspended(&self, authed_token_ids: &[Uuid]) -> bool;
+
     async fn take_user_registration_quota(&self, reduced_ip: &str) -> anyhow::Result<bool>;
 
     /// Reuses the token's pending code (refreshing its TTL) so repeated posts keep at most
@@ -69,6 +72,20 @@ impl AuthStateStore for RedisAuthStateStore {
         conn.exists::<_, bool>(authed_token_suspended_key(&authed_token_id.to_string()))
             .await
             .unwrap_or(false)
+    }
+
+    async fn is_any_token_suspended(&self, authed_token_ids: &[Uuid]) -> bool {
+        if authed_token_ids.is_empty() {
+            return false;
+        }
+        let keys = authed_token_ids
+            .iter()
+            .map(|id| authed_token_suspended_key(&id.to_string()))
+            .collect::<Vec<_>>();
+        let mut conn = self.0.clone();
+        conn.exists::<_, u64>(keys)
+            .await
+            .is_ok_and(|count| count > 0)
     }
 
     async fn take_user_registration_quota(&self, reduced_ip: &str) -> anyhow::Result<bool> {

@@ -1,4 +1,5 @@
 use eddist_core::domain::cap::calculate_cap_hash;
+use uuid::Uuid;
 
 use crate::{
     config::TinkerSecret,
@@ -8,7 +9,7 @@ use crate::{
         service::bbscgi_auth_service::UserCreationRateLimit,
     },
     error::BbsCgiError,
-    repositories::bbs_repository::BbsRepository,
+    repositories::{bbs_repository::BbsRepository, user_repository::UserRepository},
     stores::auth_state_store::AuthStateStore,
 };
 
@@ -16,6 +17,19 @@ use super::server_settings_cache::{ServerSettingKey, ServerSettingsSnapshot};
 use crate::domain::service::bbscgi_user_reg_temp_url_service::{
     UserRegUrlKind, create_userreg_temp_url,
 };
+
+/// Token restrictions are keyed by token, so a restricted user must not gain another token.
+pub(super) async fn is_user_restricted(
+    user_repo: &impl UserRepository,
+    auth_state: &dyn AuthStateStore,
+    user_id: Uuid,
+) -> anyhow::Result<bool> {
+    if user_repo.has_revoked_or_reauth_token(user_id).await? {
+        return Ok(true);
+    }
+    let token_ids = user_repo.get_all_authed_tokens_by_user_id(user_id).await?;
+    Ok(auth_state.is_any_token_suspended(&token_ids).await)
+}
 
 pub(super) async fn find_unbound_active_token(
     repo: &impl BbsRepository,

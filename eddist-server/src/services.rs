@@ -224,7 +224,7 @@ impl<
                 sessions.clone(),
                 oidc_state.clone(),
                 ctx.oidc_clients.clone(),
-                auth_state,
+                auth_state.clone(),
             ),
             user_page: UserPageService::new(user_repo.clone(), sessions.clone()),
             user_login_page: UserLoginPageService::new(
@@ -238,7 +238,7 @@ impl<
             ),
             user_logout: UserLogoutService::new(sessions.clone()),
             user_restriction: UserRestrictionService::new(ctx.user_restrictions.clone()),
-            bind_token_to_user: BindTokenToUserService::new(user_repo, sessions),
+            bind_token_to_user: BindTokenToUserService::new(user_repo, sessions, auth_state),
         }
     }
 }

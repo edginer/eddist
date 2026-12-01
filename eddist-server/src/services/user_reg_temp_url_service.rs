@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-use super::AppService;
+use super::{AppService, validation::is_user_restricted};
 
 #[derive(Clone)]
 pub struct UserRegTempUrlService<I: IdpRepository, U: UserRepository, B: BbsRepository> {
@@ -76,8 +76,12 @@ impl<I: IdpRepository + Clone, U: UserRepository + Clone, B: BbsRepository + Clo
                 return Ok(UserRegTempUrlServiceOutput::NotFound);
             };
 
+            let user_id = user_id.parse()?;
+            if is_user_restricted(&self.user_repo, self.auth_state.as_ref(), user_id).await? {
+                return Ok(UserRegTempUrlServiceOutput::Restricted);
+            }
             self.user_repo
-                .bind_user_authed_token(user_id.parse()?, record.authed_token_id.parse()?)
+                .bind_user_authed_token(user_id, record.authed_token_id.parse()?)
                 .await?;
 
             return Ok(UserRegTempUrlServiceOutput::Registered);
@@ -148,6 +152,7 @@ pub struct UserRegTempUrlServiceInput {
 
 pub enum UserRegTempUrlServiceOutput {
     NotFound,
+    Restricted,
     Registered,
     NotRegistered {
         available_idps: Vec<AvailableIdp>,

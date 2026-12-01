@@ -28,7 +28,10 @@ use crate::{
 };
 use eddist_core::{domain::ip_addr::ReducedIpAddr, utils::to_hex};
 
-use super::{AppService, validation::find_unbound_active_token};
+use super::{
+    AppService,
+    validation::{find_unbound_active_token, is_user_restricted},
+};
 
 #[derive(Clone)]
 pub struct UserAuthzIdpCallbackService<U: UserRepository, B: BbsRepository> {
@@ -161,6 +164,9 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
             .get_user_by_idp_sub(&idp.idp_name, &sub_hash)
             .await?
         {
+            if is_user_restricted(&self.user_repo, self.auth_state.as_ref(), user.id).await? {
+                return Err(UserAuthzIdpCallbackError::UserRestricted);
+            }
             bind_existing_user_token(&self.user_repo, &user, authed_token_uuid).await?;
             user.id
         } else {
@@ -239,7 +245,7 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
                 let edge_token = self
                     .login_edge_token(user.id, browser_edge_token, ip_addr, user_agent, asn_num)
                     .await?;
-                self.sign_in(user.id, Some(edge_token)).await
+                self.sign_in(user.id, edge_token).await
             }
             None if idp.enabled => {
                 let token = match browser_edge_token.as_deref() {
@@ -275,7 +281,10 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
         ip_addr: String,
         user_agent: String,
         asn_num: i32,
-    ) -> Result<String, UserAuthzIdpCallbackError> {
+    ) -> Result<Option<String>, UserAuthzIdpCallbackError> {
+        if is_user_restricted(&self.user_repo, self.auth_state.as_ref(), user_id).await? {
+            return Ok(None);
+        }
         if let Some(browser_token) = browser_edge_token
             && let Ok(Some(token)) = self.bbs_repo.get_authed_token(&browser_token).await
             && token.validity
@@ -284,7 +293,7 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
             self.user_repo
                 .bind_user_authed_token(user_id, token.id)
                 .await?;
-            return Ok(browser_token);
+            return Ok(Some(browser_token));
         }
 
         // The verified IdP account authenticates the new token, so it is valid immediately.
@@ -309,7 +318,7 @@ impl<U: UserRepository + Clone, B: BbsRepository + Clone> UserAuthzIdpCallbackSe
         self.user_repo
             .bind_user_authed_token(user_id, new_token.id)
             .await?;
-        Ok(new_token.token)
+        Ok(Some(new_token.token))
     }
 
     async fn take_registration_quota(
@@ -383,6 +392,8 @@ pub enum UserAuthzIdpCallbackError {
     UserNotFound,
     #[error("too many user registration attempts")]
     RegistrationRateLimited,
+    #[error("user has a restricted authed token")]
+    UserRestricted,
     #[error("authorization request state not found")]
     StateNotFound,
     #[error("callback rejected: {0}")]

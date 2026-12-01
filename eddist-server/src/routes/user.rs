@@ -32,6 +32,9 @@ use crate::{
     utils::{get_asn_num, get_origin_ip, get_ua},
 };
 
+const USER_RESTRICTED_MESSAGE: &str =
+    "このアカウントには利用制限中の書き込み認証があるため、新しい書き込み認証を紐付けられません。";
+
 pub fn user_routes(app_state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/", get(get_user_page))
@@ -159,6 +162,9 @@ async fn get_user_register_temp_url(
             .status(404)
             .body(Body::from("Not found"))
             .unwrap(),
+        UserRegTempUrlServiceOutput::Restricted => {
+            (http::StatusCode::FORBIDDEN, USER_RESTRICTED_MESSAGE).into_response()
+        }
         UserRegTempUrlServiceOutput::Registered => Response::builder()
             .status(302)
             .header("Location", "/user/")
@@ -442,6 +448,15 @@ async fn get_user_authz_idp_callback(
                 .header("Set-Cookie", reset_userreg_state_id_cookie().to_string())
                 .status(429)
                 .body(Body::from("Too many user registration attempts"))
+                .unwrap();
+        }
+        Err(UserAuthzIdpCallbackError::UserRestricted) => {
+            return Response::builder()
+                .header("Set-Cookie", reset_user_login_state_id_cookie().to_string())
+                .header("Set-Cookie", reset_userreg_state_id_cookie().to_string())
+                .status(403)
+                .header("Content-Type", "text/plain; charset=utf-8")
+                .body(Body::from(USER_RESTRICTED_MESSAGE))
                 .unwrap();
         }
         Err(
