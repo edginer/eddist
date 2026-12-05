@@ -13,8 +13,8 @@
     "typecheck": "react-router typegen && tsc"
   },
   "dependencies": {
-    "@react-router/express": "^7.18.2",
-    "@react-router/node": "^7.18.2",
+    "@react-router/express": "^7.18.5",
+    "@react-router/node": "^7.18.5",
     "@tailwindcss/postcss": "^4.3.3",
     "compression": "^1.8.2",
     "encoding-japanese": "^2.2.0",
@@ -26,13 +26,13 @@
     "react-dom": "^19.2.8",
     "react-hook-form": "^7.84.0",
     "react-icons": "^5.7.0",
-    "react-router": "^7.18.2",
+    "react-router": "^7.18.5",
     "swr": "^2.4.2",
     "tailwind-merge": "^3.6.0",
     "tailwindcss": "^4.3.3"
   },
   "devDependencies": {
-    "@react-router/dev": "^7.18.2",
+    "@react-router/dev": "^7.18.5",
     "@tailwindcss/vite": "^4.3.3",
     "@types/dom-chromium-ai": "^0.0.16",
     "@types/encoding-japanese": "^2.2.1",
