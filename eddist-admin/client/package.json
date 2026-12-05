@@ -14,8 +14,8 @@
   },
   "dependencies": {
     "@hookform/resolvers": "^5.6.0",
-    "@react-router/fs-routes": "^7.18.2",
-    "@react-router/node": "^7.18.2",
+    "@react-router/fs-routes": "^7.18.5",
+    "@react-router/node": "^7.18.5",
     "@tailwindcss/postcss": "^4.3.3",
     "@tanstack/react-query": "^5.101.4",
     "@tanstack/react-table": "^9.0.0",
@@ -30,14 +30,14 @@
     "react-error-boundary": "^6.1.2",
     "react-hook-form": "^7.84.0",
     "react-icons": "^5.7.0",
-    "react-router": "^7.18.2",
+    "react-router": "^7.18.5",
     "react-select": "^5.10.2",
     "react-toastify": "^11.1.0",
     "tailwind-merge": "^3.6.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@react-router/dev": "^7.18.2",
+    "@react-router/dev": "^7.18.5",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
