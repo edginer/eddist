@@ -11,6 +11,7 @@ use axum::{
 };
 use axum_prometheus::PrometheusMetricLayer;
 use eddist_core::domain::board::{BoardInfo, validate_board_key};
+use eddist_entity::response_lookup::ResponseLookupBuffer;
 use handlebars::Handlebars;
 use http::{HeaderMap, Request, StatusCode};
 use sea_orm::DatabaseConnection;
@@ -39,6 +40,7 @@ use crate::{
         captcha_config_repository::CaptchaConfigRepositoryImpl,
         idp_repository::IdpRepositoryImpl,
         notice_repository::NoticeRepositoryImpl,
+        response_lookup_repository::ResponseLookupRepository,
         server_settings_repository::ServerSettingsRepositoryImpl,
         stats_repository::StatsRepositoryImpl,
         terms_repository::TermsRepositoryImpl,
@@ -47,6 +49,7 @@ use crate::{
     },
     routes::{
         auth_code::{get_auth_code, post_auth_code},
+        author_id_search::get_author_id_search,
         bbs_cgi::post_bbs_cgi,
         dat_routing::{get_dat_txt, get_kako_dat_txt},
         ng_id::{
@@ -97,6 +100,7 @@ pub struct AppState {
     pub notice_repo: NoticeRepositoryImpl,
     pub terms_repo: TermsRepositoryImpl,
     pub stats_repo: StatsRepositoryImpl,
+    pub(crate) response_lookup_repo: ResponseLookupRepository,
     pub template_engine: Arc<Handlebars<'static>>,
     pub ctx: AppContext,
     pub redis_conn: redis::aio::ConnectionManager,
@@ -139,6 +143,10 @@ impl App {
         self.state.ctx.stats.flush_now(&self.state.stats_repo).await
     }
 
+    pub async fn flush_response_lookup(&self) -> Result<(), sea_orm::DbErr> {
+        self.state.ctx.response_lookup.flush().await
+    }
+
     pub async fn shutdown(&self) {
         self.state
             .ctx
@@ -151,6 +159,9 @@ impl App {
             Err(e) => {
                 tracing::error!(error = %format_args!("{e:#}"), "Failed to flush stats on shutdown.")
             }
+        }
+        if let Err(error) = self.flush_response_lookup().await {
+            tracing::error!(%error, "Failed to flush post ID lookup on shutdown");
         }
     }
 }
@@ -202,6 +213,7 @@ pub async fn build_app(config: AppConfig, deps: AppDependencies) -> anyhow::Resu
         user_restrictions,
         board_info: BoardInfoCache::default(),
         stats: StatsCounter::default(),
+        response_lookup: ResponseLookupBuffer::new(db.clone()),
         user_creation_rate_limit: UserCreationRateLimit::default(),
         oidc_clients,
         background_tasks: BackgroundTasks::default(),
@@ -232,6 +244,10 @@ pub async fn build_app(config: AppConfig, deps: AppDependencies) -> anyhow::Resu
         }),
         ctx.stats
             .spawn_flush_task(stats_repo.clone(), STATS_FLUSH_INTERVAL),
+        tokio::spawn({
+            let buffer = ctx.response_lookup.clone();
+            async move { buffer.run_flush_loop(std::future::pending()).await }
+        }),
     ]);
 
     let services = AppServiceContainer::new(
@@ -252,6 +268,7 @@ pub async fn build_app(config: AppConfig, deps: AppDependencies) -> anyhow::Resu
         notice_repo: NoticeRepositoryImpl::new(db.clone()),
         terms_repo: TermsRepositoryImpl::new(db.clone()),
         stats_repo,
+        response_lookup_repo: ResponseLookupRepository::new(db.clone()),
         template_engine: Arc::new(load_template_engine()),
         ctx,
         shared_ng: Arc::new(RedisSharedNgStore::new(redis_conn.clone())),
@@ -372,6 +389,7 @@ async fn get_api_boards(State(state): State<AppState>) -> impl IntoResponse {
 enum AppFeature {
     UserRegistration,
     SafeMode,
+    AuthorIdSearch,
 }
 
 async fn get_app_metadata(State(state): State<AppState>) -> impl IntoResponse {
@@ -383,6 +401,9 @@ async fn get_app_metadata(State(state): State<AppState>) -> impl IntoResponse {
         settings
             .is_enabled(ServerSettingKey::EnableSafeMode)
             .then_some(AppFeature::SafeMode),
+        settings
+            .is_enabled(ServerSettingKey::EnableAuthorIdSearch)
+            .then_some(AppFeature::AuthorIdSearch),
     ]
     .into_iter()
     .flatten()
@@ -476,6 +497,18 @@ fn create_app(app_state: AppState) -> Router {
             get(get_app_metadata),
         )
         .route("/api/stats", get(get_stats))
+        .route(
+            "/api/{boardKey}/author-id-search",
+            get(get_author_id_search),
+        )
+        .route(
+            "/api/{boardKey}/author-id-search/{date}/{authorId}",
+            get(get_author_id_search),
+        )
+        .route(
+            "/api/{boardKey}/author-id-search/{date}/{authorId}/{page}",
+            get(get_author_id_search),
+        )
         .route(
             "/api/{boardKey}/unsafe-thread-ids",
             get(get_unsafe_thread_ids),

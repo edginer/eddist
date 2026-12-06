@@ -2016,6 +2016,8 @@ dependencies = [
  "anyhow",
  "chrono",
  "sea-orm",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

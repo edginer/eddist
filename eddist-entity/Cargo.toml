@@ -7,3 +7,5 @@ edition = "2024"
 anyhow.workspace = true
 chrono.workspace = true
 sea-orm.workspace = true
+tokio.workspace = true
+tracing.workspace = true

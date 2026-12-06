@@ -34,6 +34,12 @@ pub fn user_session_key(user_sid: &str) -> String {
     format!("user:session:{user_sid}")
 }
 
+pub const AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY: &str = "author_id_search:rate_limit:global";
+
+pub fn author_id_search_user_rate_limit_key(user_id: uuid::Uuid) -> String {
+    format!("author_id_search:rate_limit:user:{user_id}")
+}
+
 pub fn user_reg_temp_url_register_key(temp_url_query: &str) -> String {
     format!("userreg:tempurl:register:{temp_url_query}")
 }

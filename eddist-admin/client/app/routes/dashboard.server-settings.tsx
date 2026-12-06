@@ -77,6 +77,21 @@ const KNOWN_SETTINGS: SettingDefinition[] = [
     type: "boolean",
   },
   {
+    key: "bbs.enable_author_id_search",
+    label: "Enable Author ID Search",
+    description:
+      "Allow registered users to search posts by author ID. Server settings refresh every 5 minutes.",
+    type: "boolean",
+  },
+  {
+    key: "bbs.author_id_search_days",
+    label: "Author ID Search Days",
+    description:
+      "Number of JST days that can be searched, including today (default 1, max 31). The eddist-cron cleanup-response-lookup job deletes older index rows.",
+    type: "text",
+    placeholder: "1",
+  },
+  {
     key: "ai.llm_moderation_on_thread",
     label: "Enable LLM Moderation for Threads",
     description:

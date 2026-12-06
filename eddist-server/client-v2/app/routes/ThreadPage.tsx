@@ -4,7 +4,7 @@ import { data, Link, useParams } from "react-router";
 import useSWR from "swr";
 import { twMerge } from "tailwind-merge";
 import { type Board, fetchBoards } from "~/api-client/board";
-import { fetchClientConfig } from "~/api-client/client-config";
+import { DEFAULT_CLIENT_CONFIG, fetchClientConfig } from "~/api-client/client-config";
 import { fetchSharedNg, type SharedNgList } from "~/api-client/ng_id";
 import { fetchUnsafeThreadIds } from "~/api-client/safe_mode";
 import {
@@ -17,6 +17,8 @@ import {
 import { useNGWords } from "~/contexts/NGWordsContext";
 import { useContextMenu } from "~/hooks/useContextMenu";
 import { usePullToRefresh } from "~/hooks/usePullToRefresh";
+import { authorIdSearchPath, isTodayAuthorId, todayJst } from "~/utils/authorIdSearch";
+import { decodeNumericCharRefs } from "~/utils/charRefs";
 import { getCanonicalUrl, toMetaText } from "~/utils/metadata";
 import { FloatingNGButton } from "../components/FloatingNGButton";
 import { NGContextMenu } from "../components/NGContextMenu";
@@ -64,10 +66,7 @@ export const loader = async ({ params, context, request }: Route.LoaderArgs) => 
 
   const [threadResult, clientConfig, unsafeThreadIds, sharedNg] = await Promise.all([
     fetchThreadText(params.boardKey ?? "", params.threadKey ?? "", { baseUrl }),
-    fetchClientConfig({ baseUrl }).catch(() => ({
-      enable_user_registration: false,
-      enable_safe_mode: false,
-    })),
+    fetchClientConfig({ baseUrl }).catch(() => DEFAULT_CLIENT_CONFIG),
     fetchUnsafeThreadIds(params.boardKey, { baseUrl }),
     fetchSharedNg(params.boardKey, { baseUrl }),
   ]);
@@ -84,6 +83,7 @@ export const loader = async ({ params, context, request }: Route.LoaderArgs) => 
       noIndex: unsafeThreadIds.has(Number(params.threadKey)),
       boards,
       enableSafeMode: clientConfig.enable_safe_mode ?? false,
+      enableAuthorIdSearch: clientConfig.enable_author_id_search,
       sharedNg,
       eddistData: {
         bbsName: context.BBS_NAME ?? "エッヂ掲示板",
@@ -100,6 +100,7 @@ export const loader = async ({ params, context, request }: Route.LoaderArgs) => 
       noIndex: boolean;
       boards: Board[];
       enableSafeMode: boolean;
+      enableAuthorIdSearch: boolean;
       sharedNg: SharedNgList;
       eddistData: {
         bbsName: string;
@@ -169,6 +170,7 @@ const ThreadPage = ({
     threadText,
     threadRedirected,
     enableSafeMode,
+    enableAuthorIdSearch,
     sharedNg,
     eddistData,
     canonicalUrl,
@@ -299,7 +301,7 @@ const ThreadPage = ({
   const boardName = currentBoard?.name || "";
   // Decoded refs can reconstruct markup (e.g. &#60;), so only the raw title may go to innerHTML.
   const threadNameHtml = posts?.threadName || "";
-  const threadName = useMemo(() => decodeNumericCharRefsStr(threadNameHtml), [threadNameHtml]);
+  const threadName = useMemo(() => decodeNumericCharRefs(threadNameHtml), [threadNameHtml]);
 
   const filterResults = useMemo(
     () => posts?.responses.map(shouldFilterResponse) ?? [],
@@ -611,6 +613,22 @@ const ThreadPage = ({
           y={menuState.y}
           boardKey={params.boardKey ?? ""}
           onClose={closeMenu}
+          actions={
+            enableAuthorIdSearch &&
+            params.boardKey &&
+            contextMenuType === "authorId" &&
+            isTodayAuthorId(contextMenuResponse.authorId, contextMenuResponse.date)
+              ? [
+                  {
+                    href: authorIdSearchPath(params.boardKey, {
+                      date: todayJst(),
+                      id: contextMenuResponse.authorId,
+                    }),
+                    label: "この ID の今日の投稿",
+                  },
+                ]
+              : []
+          }
           options={(() => {
             if (contextMenuType === "authorId") {
               return [
@@ -712,11 +730,5 @@ const processPostBody = (
     )}
   </span>
 );
-
-const decodeNumericCharRefsStr = (str: string) =>
-  str.replace(/&#(x?)([0-9a-fA-F]+);/g, (_, hex, code) => {
-    const charCode = hex ? parseInt(code, 16) : parseInt(code, 10);
-    return String.fromCodePoint(charCode);
-  });
 
 export default ThreadPage;

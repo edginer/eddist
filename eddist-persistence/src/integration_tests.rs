@@ -190,11 +190,10 @@ async fn drops_only_rows_the_database_rejects() -> anyhow::Result<()> {
     let mut too_long = creating_res(&fixture, thread_id, 2, utc("2026-01-01 00:00:03"));
     too_long.body = "a".repeat(70_000);
 
-    insert_multiple_res(
-        db,
-        &[valid.clone(), deleted_thread.clone(), too_long.clone()],
-    )
-    .await?;
+    let recovered = [valid.clone(), deleted_thread.clone(), too_long.clone()];
+    let persisted = insert_multiple_res(db, &recovered).await?;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].id, valid.id);
 
     assert!(
         response::Entity::find_by_id(valid.id)

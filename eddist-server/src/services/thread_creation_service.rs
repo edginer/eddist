@@ -164,6 +164,9 @@ impl<T: BbsRepository + Clone, E: CreationEventRepository>
             CreateThreadError::ThreadNumberConflict => BbsCgiError::SameTimeThreadCration,
             CreateThreadError::Other(e) => BbsCgiError::Other(e),
         })?;
+        self.ctx
+            .response_lookup
+            .record(res_id, board.id, res.author_id(), created_at);
         let stores = self.stores.clone();
         self.ctx
             .background_tasks

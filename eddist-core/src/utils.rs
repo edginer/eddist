@@ -50,6 +50,10 @@ pub fn is_authed_token_backup_enabled() -> bool {
     )
 }
 
+pub fn jst_date(time: DateTime<chrono::Utc>) -> chrono::NaiveDate {
+    (time + TimeDelta::hours(9)).date_naive()
+}
+
 pub fn to_ja_datetime(datetime: DateTime<chrono::Utc>) -> String {
     let datetime = datetime.checked_add_signed(TimeDelta::hours(9)).unwrap();
     let weekday = datetime.weekday();

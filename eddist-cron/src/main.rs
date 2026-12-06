@@ -13,6 +13,7 @@ use cron::Schedule;
 use eddist_core::{
     domain::{authed_token_backup::AUTHED_TOKENS_S3_PREFIX, res::get_1001_sjis_bytes},
     redis_keys::unsafe_threads_key,
+    server_settings::{KEY_AUTHOR_ID_SEARCH_DAYS, author_id_search_window},
     tracing::init_tracing,
     utils::{is_authed_token_backup_enabled, is_prod},
 };
@@ -31,6 +32,7 @@ const PENDING_AUTHED_TOKEN_RETENTION: TimeDelta = TimeDelta::days(7);
 const IDLE_AUTHED_TOKEN_RETENTION: TimeDelta = TimeDelta::days(400);
 const CLEANUP_BATCH_SIZE: u64 = 1000;
 const BACKUP_DELETE_ATTEMPTS: usize = 3;
+const RESPONSE_LOOKUP_DELETE_BATCH_SIZE: u64 = 5000;
 
 #[tokio::main]
 async fn main() {
@@ -538,6 +540,27 @@ async fn main() {
                     .await
                     .unwrap();
             }
+        }
+        "cleanup-response-lookup" => {
+            let days_setting = repo
+                .get_server_setting(KEY_AUTHOR_ID_SEARCH_DAYS)
+                .await
+                .unwrap();
+            let oldest = *author_id_search_window(executed_time, days_setting.as_deref()).start();
+
+            let mut deleted = 0;
+            loop {
+                let count = repo
+                    .delete_response_lookup_before(oldest, RESPONSE_LOOKUP_DELETE_BATCH_SIZE)
+                    .await
+                    .unwrap();
+                deleted += count;
+                if count < RESPONSE_LOOKUP_DELETE_BATCH_SIZE {
+                    break;
+                }
+            }
+
+            log::info!("Deleted {deleted} response lookup rows before {oldest}");
         }
         job => {
             log::error!("Unknown job: {job}");

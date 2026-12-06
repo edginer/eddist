@@ -2,7 +2,9 @@ use std::{collections::HashMap, env, ops::Deref};
 
 use chrono::NaiveDateTime;
 use eddist_core::{domain::pubsub_repository::CreatingRes, redis_keys::DB_FAILED_CACHE_RES_KEY};
-use eddist_entity::{db_time::truncate_to_millis, response, thread};
+use eddist_entity::{
+    db_time::truncate_to_millis, response, response_lookup::ResponseLookupBuffer, thread,
+};
 use redis::AsyncCommands;
 use sea_orm::{
     ActiveValue::Set,
@@ -18,6 +20,7 @@ const MAX_ACTIVE_RESPONSE_COUNT: i64 = 1000;
 pub async fn run_persistence_loop(
     mut conn: redis::aio::ConnectionManager,
     db: DatabaseConnection,
+    response_lookup: ResponseLookupBuffer,
     mut ctrl_c_rx: tokio::sync::broadcast::Receiver<()>,
 ) {
     let redis_url = env::var("REDIS_URL").unwrap();
@@ -107,12 +110,15 @@ pub async fn run_persistence_loop(
             })
             .collect::<Vec<_>>();
 
-        if let Err(e) = insert_multiple_res(&db, &res_list).await {
-            error!(
-                error = e.to_string().as_str(),
-                "Failed to insert responses to DB"
-            );
-            continue;
+        let persisted = match insert_multiple_res(&db, &res_list).await {
+            Ok(persisted) => persisted,
+            Err(error) => {
+                error!(%error, "Failed to insert responses to DB");
+                continue;
+            }
+        };
+        for res in persisted {
+            response_lookup.record(res.id, res.board_id, &res.author_ch5id, res.created_at);
         }
 
         // Remove only the entries we just read; entries pushed concurrently
@@ -127,11 +133,12 @@ pub async fn run_persistence_loop(
     }
 }
 
-pub(crate) async fn insert_multiple_res(
+pub(crate) async fn insert_multiple_res<'a>(
     db: &DatabaseConnection,
-    res_list: &[CreatingRes],
-) -> Result<(), DbErr> {
+    res_list: &'a [CreatingRes],
+) -> Result<Vec<&'a CreatingRes>, DbErr> {
     let tx = db.begin().await?;
+    let mut persisted = Vec::new();
     for chunk in res_list.chunks(1000) {
         let mut thread_id_to_created_at = HashMap::new();
         for res in chunk {
@@ -152,6 +159,7 @@ pub(crate) async fn insert_multiple_res(
             // fail the whole chunk on every retry.
             for res in chunk {
                 let Err(e) = insert_res_in_savepoint(&tx, std::slice::from_ref(res)).await else {
+                    persisted.push(res);
                     continue;
                 };
                 if !is_row_error(&e) {
@@ -172,6 +180,8 @@ pub(crate) async fn insert_multiple_res(
                     );
                 }
             }
+        } else {
+            persisted.extend(chunk);
         }
 
         // Not crucial, so failures are only logged.
@@ -186,7 +196,8 @@ pub(crate) async fn insert_multiple_res(
         }
     }
 
-    tx.commit().await
+    tx.commit().await?;
+    Ok(persisted)
 }
 
 // PostgreSQL aborts the whole transaction on any failed statement, so every

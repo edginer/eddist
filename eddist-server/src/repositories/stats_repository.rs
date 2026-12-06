@@ -1,4 +1,5 @@
-use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, Utc};
+use chrono::{Datelike, Days, NaiveDate, Utc};
+use eddist_core::utils::jst_date;
 use eddist_entity::daily_stats;
 use sea_orm::{
     ActiveValue::Set,
@@ -31,11 +32,6 @@ impl StatsRepositoryImpl {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
-}
-
-fn jst_date(now: DateTime<Utc>) -> NaiveDate {
-    now.with_timezone(&FixedOffset::east_opt(9 * 60 * 60).unwrap())
-        .date_naive()
 }
 
 fn history_start_date(today: NaiveDate, days: u32) -> Option<NaiveDate> {
@@ -130,6 +126,7 @@ impl StatsRepository for StatsRepositoryImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::DateTime;
     use sea_orm::{DbBackend, QueryTrait};
 
     #[test]
