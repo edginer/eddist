@@ -94,20 +94,20 @@
     </div>
 
     <!-- Terms of Use Modal -->
-    <div id="tou-modal" class="fixed inset-0 bg-black/50 bg-opacity-50 hidden z-50">
-        <div class="flex items-start justify-center min-h-screen p-2 sm:p-4 pt-4 sm:pt-8 pb-4 sm:pb-8">
-            <div class="bg-white rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] sm:max-h-[85vh] flex flex-col mb-4 sm:mb-0">
-                <div class="p-4 sm:p-6 border-b border-gray-200">
+    <div id="tou-modal" class="fixed inset-0 max-h-dvh bg-black/50 bg-opacity-50 hidden z-50">
+        <div class="flex h-full items-start justify-center px-2 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-4 sm:pt-8 sm:pb-[calc(2rem+env(safe-area-inset-bottom))]">
+            <div class="bg-white rounded-lg shadow-xl max-w-4xl w-full max-h-full sm:max-h-[min(100%,85vh)] flex flex-col overflow-y-auto overscroll-contain">
+                <div class="shrink-0 p-4 sm:p-6 border-b border-gray-200">
                     <h2 class="text-xl sm:text-2xl font-bold text-gray-900">利用規約</h2>
                 </div>
 
-                <div id="tou-content" class="flex-1 p-4 sm:p-6 overflow-y-auto text-sm leading-relaxed min-h-0">
+                <div id="tou-content" class="flex-1 min-h-24 p-4 sm:p-6 overflow-y-auto text-sm leading-relaxed">
                     <div id="loading-content" class="text-center py-8">
                         <p class="text-gray-600">利用規約を読み込み中...</p>
                     </div>
                 </div>
 
-                <div class="p-4 sm:p-6 border-t border-gray-200 space-y-4">
+                <div class="shrink-0 p-4 sm:p-6 border-t border-gray-200 space-y-4">
                     <label for="terms-oath" class="flex items-start gap-3 text-sm sm:text-base text-gray-700">
                         <input
                             id="terms-oath"
