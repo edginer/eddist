@@ -5,6 +5,8 @@ pub const KEY_AI_OPENAI_API_KEY: &str = "ai.openai_api_key";
 pub const KEY_AI_MODERATION_ON_RES: &str = "ai.moderation_on_res";
 pub const KEY_AI_MODERATION_ON_THREAD: &str = "ai.moderation_on_thread";
 pub const KEY_ENABLE_SAFE_MODE: &str = "bbs.enable_safe_mode";
+pub const KEY_ENABLE_AUTHOR_ID_SEARCH: &str = "bbs.enable_author_id_search";
+pub const KEY_AUTHOR_ID_SEARCH_DAYS: &str = "bbs.author_id_search_days";
 pub const KEY_AI_LLM_MODERATION_ON_THREAD: &str = "ai.llm_moderation_on_thread";
 pub const KEY_AI_LLM_MODERATION_UNSAFE_THREADS: &str = "ai.llm_moderation_unsafe_threads";
 pub const KEY_AI_LLM_MODERATION_MODEL: &str = "ai.llm_moderation_model";
@@ -19,6 +21,8 @@ pub enum ServerSettingKey {
     AiModerationOnRes,
     AiModerationOnThread,
     EnableSafeMode,
+    EnableAuthorIdSearch,
+    AuthorIdSearchDays,
     AiLlmModerationOnThread,
     AiLlmModerationUnsafeThreads,
     AiLlmModerationModel,
@@ -36,6 +40,8 @@ impl ServerSettingKey {
             Self::AiModerationOnRes => KEY_AI_MODERATION_ON_RES,
             Self::AiModerationOnThread => KEY_AI_MODERATION_ON_THREAD,
             Self::EnableSafeMode => KEY_ENABLE_SAFE_MODE,
+            Self::EnableAuthorIdSearch => KEY_ENABLE_AUTHOR_ID_SEARCH,
+            Self::AuthorIdSearchDays => KEY_AUTHOR_ID_SEARCH_DAYS,
             Self::AiLlmModerationOnThread => KEY_AI_LLM_MODERATION_ON_THREAD,
             Self::AiLlmModerationUnsafeThreads => KEY_AI_LLM_MODERATION_UNSAFE_THREADS,
             Self::AiLlmModerationModel => KEY_AI_LLM_MODERATION_MODEL,
@@ -52,6 +58,8 @@ impl ServerSettingKey {
         ServerSettingKey::AiModerationOnRes,
         ServerSettingKey::AiModerationOnThread,
         ServerSettingKey::EnableSafeMode,
+        ServerSettingKey::EnableAuthorIdSearch,
+        ServerSettingKey::AuthorIdSearchDays,
         ServerSettingKey::AiLlmModerationOnThread,
         ServerSettingKey::AiLlmModerationUnsafeThreads,
         ServerSettingKey::AiLlmModerationModel,
@@ -80,6 +88,12 @@ impl ServerSettingKey {
             Self::EnableSafeMode => {
                 "Enable safe mode thread filtering — hides threads with unsafe content from clients that support it (true/false)"
             }
+            Self::EnableAuthorIdSearch => {
+                "Enable author ID search for registered users (true/false)"
+            }
+            Self::AuthorIdSearchDays => {
+                "JST days searchable by author ID, including today (default: 1, clamped to 1-31); eddist-cron cleanup-response-lookup deletes older index rows"
+            }
             Self::AiLlmModerationOnThread => {
                 "Check each new thread (title + body) with an LLM in batches in eddist-persistence and publish verdicts on bbs:event:thread_moderation_verdict (true/false)"
             }
@@ -101,4 +115,24 @@ impl std::fmt::Display for ServerSettingKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+const DEFAULT_AUTHOR_ID_SEARCH_DAYS: u32 = 1;
+const MAX_AUTHOR_ID_SEARCH_DAYS: u32 = 31;
+
+fn author_id_search_days(value: Option<&str>) -> u32 {
+    value
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(DEFAULT_AUTHOR_ID_SEARCH_DAYS)
+        .clamp(1, MAX_AUTHOR_ID_SEARCH_DAYS)
+}
+
+/// The JST days the server lets users search; eddist-cron deletes index rows before its start.
+pub fn author_id_search_window(
+    now: chrono::DateTime<chrono::Utc>,
+    days_setting: Option<&str>,
+) -> std::ops::RangeInclusive<chrono::NaiveDate> {
+    let today = crate::utils::jst_date(now);
+    let days = author_id_search_days(days_setting);
+    today - chrono::TimeDelta::days(i64::from(days) - 1)..=today
 }

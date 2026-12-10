@@ -16,6 +16,7 @@ pub struct TestContext {
     pub pool: Pool<MySql>,
     pub server: TestServer,
     pub redis_conn: redis::aio::ConnectionManager,
+    pub app: eddist::app::App,
 }
 
 impl TestContext {
@@ -93,7 +94,7 @@ impl TestContext {
         let app = app::create_test_app(db, redis_conn.clone())
             .await
             .expect("Failed to build test app");
-        let mut server = TestServer::new(app);
+        let mut server = TestServer::new(app.router.clone());
         server.add_header("CF-Connecting-IP", "localhost");
         server.add_header("X-ASN-Num", "1");
         server.add_header("User-Agent", "eddist-integration-test");
@@ -104,7 +105,38 @@ impl TestContext {
             pool,
             server,
             redis_conn,
+            app,
         }
+    }
+
+    pub async fn set_user_session(&self, sid: &str, user_id: uuid::Uuid) {
+        use redis::AsyncCommands;
+        self.redis_conn
+            .clone()
+            .set::<_, _, ()>(
+                eddist_core::redis_keys::user_session_key(sid),
+                user_id.to_string(),
+            )
+            .await
+            .expect("Failed to set user session");
+    }
+
+    pub async fn set_server_setting(&self, key: &str, value: &str) {
+        sqlx::query("UPDATE server_settings SET value = ? WHERE setting_key = ?")
+            .bind(value)
+            .bind(key)
+            .execute(&self.pool)
+            .await
+            .expect("Failed to update server setting");
+
+        let db = sea_orm::SqlxMySqlConnector::from_sqlx_mysql_pool(self.pool.clone());
+        self.app
+            .state
+            .ctx
+            .server_settings
+            .refresh(&eddist::repositories::server_settings_repository::ServerSettingsRepositoryImpl::new(db))
+            .await
+            .expect("Failed to reload server settings");
     }
 
     pub async fn get_thread_dat_with_retry(

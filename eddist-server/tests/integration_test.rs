@@ -7,6 +7,210 @@ use http::{HeaderName, HeaderValue};
 use redis::AsyncCommands;
 
 #[tokio::test]
+async fn test_author_id_search_authentication_limits_and_live_and_archived_results() {
+    use chrono::{TimeDelta, Utc};
+    use eddist_core::{
+        redis_keys::{
+            AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY, author_id_search_user_rate_limit_key,
+        },
+        server_settings::{KEY_AUTHOR_ID_SEARCH_DAYS, KEY_ENABLE_AUTHOR_ID_SEARCH},
+    };
+    use uuid::Uuid;
+
+    let today = eddist_core::utils::jst_date(Utc::now());
+    let yesterday = today - TimeDelta::days(1);
+    let start = (today.and_hms_opt(0, 0, 0).unwrap() - TimeDelta::hours(9)).and_utc();
+    let ctx = TestContext::with_server_settings(&[
+        (KEY_ENABLE_AUTHOR_ID_SEARCH, "true"),
+        (KEY_AUTHOR_ID_SEARCH_DAYS, "2"),
+    ])
+    .await;
+    let enabled_features = async || {
+        ctx.server
+            .get("/.well-known/appspecific/cc.eddibb.eddist.json")
+            .await
+            .json::<serde_json::Value>()["enabled_features"]
+            .clone()
+    };
+    assert_eq!(
+        enabled_features().await,
+        serde_json::json!(["author_id_search"])
+    );
+
+    let search =
+        |date: chrono::NaiveDate| format!("/api/experiment/author-id-search/{date}/AbC.123_x");
+    let path = &search(today);
+    let request = |path: &str, sid: &str| {
+        ctx.server
+            .get(path)
+            .add_header("cookie", format!("user-sid={sid}"))
+    };
+
+    let mut redis = ctx.redis_conn.clone();
+    let mut set_global_count = async |count: Option<i64>| match count {
+        Some(count) => redis
+            .set_ex::<_, _, ()>(AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY, count, 60)
+            .await
+            .unwrap(),
+        None => redis
+            .del::<_, ()>(AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY)
+            .await
+            .unwrap(),
+    };
+
+    assert_eq!(ctx.server.get(path).await.status_code(), 401);
+    assert_eq!(request(path, "invalid").await.status_code(), 401);
+
+    let idp_id = create_test_idp(&ctx.pool, "author-id-search-idp").await;
+    let user_id = create_test_user(&ctx.pool, idp_id, "enabled", true).await;
+    let disabled_id = create_test_user(&ctx.pool, idp_id, "disabled", false).await;
+    ctx.set_user_session("enabled", user_id).await;
+    ctx.set_user_session("disabled", disabled_id).await;
+    assert_eq!(request(path, "disabled").await.status_code(), 403);
+
+    let board_id = Uuid::parse_str("01815522-2d2b-728f-af94-a234aabb6b20").unwrap();
+    let (token, _) = create_test_authed_token(&ctx.pool, "192.0.2.10", "search-code").await;
+    let live = create_test_thread(&ctx.pool, board_id, 1_700_000_000, "通常", token).await;
+    let archived = create_test_thread(&ctx.pool, board_id, 1_700_000_001, "過去ログ", token).await;
+
+    for (thread_id, author_id, seconds, is_abone) in [
+        (live, "AbC.123/x", -1, false),
+        (live, "AbC.123/x", 1, false),
+        (live, "abC.123/x", 2, false),
+        (archived, "AbC.123/x", 3, false),
+        (archived, "AbC.123/x", 4, true),
+        (live, "AbC.123/x", 5, true),
+        (archived, "AbC.123/x", 51, false),
+        (archived, "AbC.123/x", 51, false),
+    ]
+    .into_iter()
+    .chain((6..=50).map(|seconds| (live, "AbC.123/x", seconds, false)))
+    {
+        let created_at = start + TimeDelta::seconds(seconds);
+        let id = insert_test_response(
+            &ctx.pool,
+            &TestResponse {
+                board_id,
+                thread_id,
+                authed_token_id: token,
+                author_id,
+                created_at,
+                is_abone,
+                res_order: seconds as i32,
+            },
+        )
+        .await;
+        ctx.app
+            .state
+            .ctx
+            .response_lookup
+            .record(id, board_id, author_id, created_at);
+    }
+
+    // A form view without an ID costs no rate-limit budget even when the global window is full.
+    set_global_count(Some(5)).await;
+    let form = request("/api/experiment/author-id-search", "enabled").await;
+    form.assert_status_ok();
+    let form = form.json::<serde_json::Value>();
+    assert_eq!(form["date"], today.to_string());
+    assert_eq!(form["oldest_date"], yesterday.to_string());
+    assert_eq!(form["posts"], serde_json::json!([]));
+    set_global_count(None).await;
+
+    let empty = request(path, "enabled").await;
+    empty.assert_status_ok();
+    assert_eq!(
+        empty.json::<serde_json::Value>()["posts"],
+        serde_json::json!([])
+    );
+
+    // Archiving can move the posts before the search index is flushed.
+    archive_test_thread(&ctx.pool, archived).await;
+    ctx.app.flush_response_lookup().await.unwrap();
+    let results = request(path, "enabled").await;
+    results.assert_status_ok();
+    assert_eq!(results.header("cache-control"), "private, no-store");
+
+    let page = results.json::<serde_json::Value>();
+    let posts = page["posts"].as_array().unwrap();
+    assert_eq!(posts.len(), 50);
+    assert_eq!(posts[0]["title"], "通常");
+    assert_eq!(posts[1]["title"], "過去ログ");
+    assert!(posts[2].is_null());
+    assert!(posts[3].is_null());
+    assert_eq!(posts[49]["title"], "過去ログ");
+
+    let visible_times = posts.iter().filter_map(|post| post["posted_at"].as_str());
+    assert!(visible_times.is_sorted());
+    assert_eq!(page["next_page"], 2);
+
+    let page = request(&format!("{path}/2"), "enabled")
+        .await
+        .json::<serde_json::Value>();
+    assert_eq!(page["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(page["posts"][0]["title"], "過去ログ");
+    assert!(page.get("next_page").unwrap().is_null());
+
+    for malformed in [
+        format!("{path}/0"),
+        format!("{path}/1"),
+        format!("{path}/02"),
+        format!("/api/experiment/author-id-search/{today}/AbC.123%2Fx"),
+        format!(
+            "/api/experiment/author-id-search/{}/AbC.123_x",
+            today.format("%Y%m%d")
+        ),
+        "/api/experiment/author-id-search/today/AbC.123_x".to_owned(),
+    ] {
+        assert_eq!(
+            request(&malformed, "enabled").await.status_code(),
+            400,
+            "{malformed}"
+        );
+    }
+
+    let page = request(&search(yesterday), "enabled")
+        .await
+        .json::<serde_json::Value>();
+    assert_eq!(page["date"], yesterday.to_string());
+    assert_eq!(page["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(page["posts"][0]["title"], "通常");
+
+    let too_old = today - TimeDelta::days(2);
+    assert_eq!(
+        request(&search(too_old), "enabled").await.status_code(),
+        400
+    );
+
+    set_global_count(Some(5)).await;
+    let limited = request(path, "enabled").await;
+    assert_eq!(limited.status_code(), 429);
+    assert_eq!(limited.header("retry-after"), "1");
+    set_global_count(None).await;
+
+    let user_limit_key = author_id_search_user_rate_limit_key(user_id);
+    ctx.redis_conn
+        .clone()
+        .set_ex::<_, _, ()>(&user_limit_key, 10, 60)
+        .await
+        .unwrap();
+
+    ctx.set_user_session("another-session", user_id).await;
+    let limited = request(path, "another-session").await;
+    assert_eq!(limited.status_code(), 429);
+    assert_eq!(limited.header("retry-after"), "60");
+
+    ctx.set_server_setting(KEY_ENABLE_AUTHOR_ID_SEARCH, "false")
+        .await;
+    let closed = request(path, "enabled").await;
+    assert_eq!(closed.status_code(), 404);
+    assert_eq!(closed.header("cache-control"), "private, no-store");
+    let user_count: i64 = ctx.redis_conn.clone().get(&user_limit_key).await.unwrap();
+    assert_eq!(user_count, 11);
+    assert_eq!(enabled_features().await, serde_json::json!([]));
+}
+
+#[tokio::test]
 async fn test_auth_code_missing_or_empty_is_bad_request() {
     let ctx = TestContext::new().await;
     for form in [
@@ -105,6 +309,13 @@ async fn test_app_metadata_replaces_client_config_endpoint() {
 
     assert_eq!(
         ctx.server.get("/api/client-config").await.status_code(),
+        404
+    );
+    assert_eq!(
+        ctx.server
+            .get("/api/experiment/author-id-search")
+            .await
+            .status_code(),
         404
     );
 }
@@ -584,7 +795,7 @@ async fn test_create_thread() {
     let ctx = TestContext::new().await;
 
     // Setup: Create board and authed token
-    let _board_id = create_test_board(&ctx.pool, "test3", "テスト板3").await;
+    let board_id = create_test_board(&ctx.pool, "test3", "テスト板3").await;
     let (_token_id, token) = create_test_authed_token(&ctx.pool, "192.168.1.1", "code-test3").await;
 
     // Test: POST /test/bbs.cgi to create thread
@@ -614,6 +825,15 @@ async fn test_create_thread() {
     let resp_bytes = response.as_bytes();
     let resp_text = decode_sjis(resp_bytes);
     assert!(resp_text.contains("新しいテストスレッド"));
+
+    ctx.app.flush_response_lookup().await.unwrap();
+    let indexed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM daily_response_lookup WHERE board_id = ?")
+            .bind(board_id)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert_eq!(indexed, 1);
 }
 
 /// Test 4: POST create response via HTTP
@@ -659,6 +879,19 @@ async fn test_create_response() {
     })
     .await
     .expect("Failed to get correct DAT response");
+
+    ctx.app.shutdown().await;
+    let indexed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM daily_response_lookup l
+         JOIN responses r ON r.id = l.response_id
+         JOIN threads t ON t.id = r.thread_id
+         WHERE l.board_id = ? AND t.thread_number = 1111111111",
+    )
+    .bind(board_id)
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(indexed, 1);
 }
 
 /// Test 5: Auth code flow with response creation
