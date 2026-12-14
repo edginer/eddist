@@ -86,6 +86,9 @@ struct LookupPost {
     posted_at: DateTime<Utc>,
     thread_number: i64,
     title: String,
+    res_order: i32,
+    name: String,
+    body: String,
 }
 
 pub(crate) async fn get_author_id_search(
@@ -224,6 +227,12 @@ async fn lookup(
                 posted_at: candidate.created_at.and_utc(),
                 thread_number: candidate.thread_number?,
                 title: candidate.title?,
+                res_order: candidate.res_order?,
+                name: candidate
+                    .author_name
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| board.default_name.clone()),
+                body: candidate.body?,
             })
         })
         .collect();

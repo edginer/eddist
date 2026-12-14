@@ -20,6 +20,7 @@ import { usePullToRefresh } from "~/hooks/usePullToRefresh";
 import { authorIdSearchPath, isTodayAuthorId, todayJst } from "~/utils/authorIdSearch";
 import { decodeNumericCharRefs } from "~/utils/charRefs";
 import { getCanonicalUrl, toMetaText } from "~/utils/metadata";
+import { processPostName } from "~/utils/postName";
 import { FloatingNGButton } from "../components/FloatingNGButton";
 import { NGContextMenu } from "../components/NGContextMenu";
 import { NGSettingsLauncher } from "../components/NGSettingsLauncher";
@@ -560,13 +561,12 @@ const ThreadPage = ({
               maxHeight: isMobile
                 ? MAX_POPUP_HEIGHT_MOBILE
                 : Math.min(window.innerHeight * 0.9, window.innerHeight - popup.y - 20),
+              maxWidth: isMobile ? MAX_POPUP_WIDTH_MOBILE : MAX_POPUP_WIDTH_DESKTOP,
+              width: isMobile ? MAX_POPUP_WIDTH_MOBILE : "auto",
               zIndex: 1 + idx,
             }}
             className={twMerge(
               "bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-md p-2 fixed whitespace-normal",
-              isMobile
-                ? `max-w-[${MAX_POPUP_WIDTH_MOBILE}px] w-[${MAX_POPUP_WIDTH_MOBILE}px]`
-                : `max-w-[${MAX_POPUP_WIDTH_DESKTOP}px] w-auto`,
               isTop
                 ? "overflow-y-auto pointer-events-auto"
                 : "overflow-y-hidden pointer-events-none",
@@ -578,7 +578,7 @@ const ThreadPage = ({
                 className="border-b border-gray-200 dark:border-gray-600 mb-2 pb-2 last:border-none last:mb-0 last:pb-0"
               >
                 <div className="text-sm text-gray-500 dark:text-gray-400">
-                  {p.id}. {p.name} {p.date}{" "}
+                  {p.id}. {processPostName(p.name)} {p.date}{" "}
                   {/* biome-ignore lint/a11y/noStaticElementInteractions: clickable author ID, styled span not a button */}
                   {/* biome-ignore lint/a11y/useKeyWithClickEvents: clickable author ID, styled span not a button */}
                   <span
@@ -657,25 +657,6 @@ const ThreadPage = ({
       <FloatingNGButton />
     </div>
   );
-};
-
-const processPostName = (name: string) => {
-  // </b>(Lv1 xxxx-xxxx)<b> to <b>Lv1 xxxx-xxxx</b>
-  const regex = /<\/b>(.*?)<b>/g;
-  const parts = name.split(regex);
-  const processedParts = parts.map((part, index) => {
-    if (index % 2 === 0) {
-      return part;
-    } else {
-      return (
-        // biome-ignore lint/suspicious/noArrayIndexKey: text segments from regex split have no stable IDs
-        <span key={index} className="text-cyan-700 dark:text-cyan-400">
-          {part}
-        </span>
-      );
-    }
-  });
-  return processedParts;
 };
 
 const authorIdResponseCountToColor = (authorIdResponseCount: number): string => {

@@ -8,15 +8,35 @@ import {
 } from "~/utils/authorIdSearch";
 import { parseCookie } from "~/utils/cookie";
 import { getCanonicalUrl } from "~/utils/metadata";
+import { processPostName } from "~/utils/postName";
 import type { Route } from "./+types/AuthorIdSearchPage";
+
+interface LookupPost {
+  posted_at: string;
+  thread_number: number;
+  title: string;
+  res_order: number;
+  name: string;
+  body: string;
+}
 
 interface LookupPage {
   date: string;
   oldest_date: string;
   board_name: string;
-  posts: ({ posted_at: string; thread_number: number; title: string } | null)[];
+  posts: (LookupPost | null)[];
   next_page: number | null;
 }
+
+const groupByThread = (posts: LookupPost[]) => {
+  const threads = new Map<number, { title: string; posts: LookupPost[] }>();
+  for (const post of posts) {
+    const thread = threads.get(post.thread_number);
+    if (thread) thread.posts.push(post);
+    else threads.set(post.thread_number, { title: post.title, posts: [post] });
+  }
+  return [...threads].map(([threadNumber, thread]) => ({ threadNumber, ...thread }));
+};
 
 export const headers = ({ loaderHeaders }: Route.HeadersArgs) => {
   const result = new Headers({
@@ -110,7 +130,7 @@ export default function AuthorIdSearchPage({ loaderData }: Route.ComponentProps)
   const navigation = useNavigation();
   const pending = navigation.state !== "idle";
 
-  const posts = result?.posts.filter((post) => post !== null) ?? [];
+  const threads = groupByThread(result?.posts.filter((post) => post !== null) ?? []);
   const today = todayJst();
   const selectableDates = result && result.oldest_date < today;
 
@@ -189,29 +209,44 @@ export default function AuthorIdSearchPage({ loaderData }: Route.ComponentProps)
 
           {result && id && (
             <section aria-label="検索結果" aria-busy={pending}>
-              {posts.length ? (
-                <ul className="divide-y divide-gray-200 dark:divide-gray-700">
-                  {posts.map((post, index) => (
-                    <li
-                      // biome-ignore lint/suspicious/noArrayIndexKey: distinct public posts may share a timestamp and thread
-                      key={`${post.posted_at}-${post.thread_number}-${index}`}
-                      className="flex items-baseline gap-3 py-3"
+              {threads.length ? (
+                <div className="space-y-4">
+                  {threads.map((thread) => (
+                    <article
+                      key={thread.threadNumber}
+                      className="rounded-lg border border-gray-200 dark:border-gray-700"
                     >
-                      <time
-                        dateTime={post.posted_at}
-                        className="shrink-0 font-mono text-sm tabular-nums"
-                      >
-                        {postTime.format(new Date(post.posted_at))}
-                      </time>
-                      <Link
-                        to={`/${boardKey}/${post.thread_number}`}
-                        className="break-all text-blue-700 hover:underline dark:text-blue-400"
-                      >
-                        {decodeThreadTitle(post.title) || `スレッド ${post.thread_number}`}
-                      </Link>
-                    </li>
+                      <h2 className="border-b border-gray-200 px-4 py-2 font-medium dark:border-gray-700">
+                        <Link
+                          to={`/${boardKey}/${thread.threadNumber}`}
+                          className="break-all text-blue-700 hover:underline dark:text-blue-400"
+                        >
+                          {decodeThreadTitle(thread.title) || `スレッド ${thread.threadNumber}`}
+                        </Link>
+                        <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">
+                          ({thread.posts.length})
+                        </span>
+                      </h2>
+                      <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+                        {thread.posts.map((post) => (
+                          <li key={post.res_order} className="px-4 py-3">
+                            <div className="text-sm text-gray-500 dark:text-gray-400">
+                              {post.res_order} {processPostName(post.name)}{" "}
+                              <time dateTime={post.posted_at} className="font-mono tabular-nums">
+                                {postTime.format(new Date(post.posted_at))}
+                              </time>
+                            </div>
+                            <div
+                              className="mt-1 wrap-break-word text-gray-800 dark:text-gray-200"
+                              // biome-ignore lint/security/noDangerouslySetInnerHtml: body is the server-sanitized HTML that the .dat also serves
+                              dangerouslySetInnerHTML={{ __html: post.body }}
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
                   ))}
-                </ul>
+                </div>
               ) : (
                 <p className="text-sm text-gray-600 dark:text-gray-400">
                   {result.posts.length
