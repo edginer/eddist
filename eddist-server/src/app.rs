@@ -30,7 +30,10 @@ use crate::{
     },
     middleware::{
         ng_id_rate_limit::ng_id_rate_limit_middleware,
-        not_found_rate_limit::{NotFoundPenaltyCache, not_found_rate_limit_middleware},
+        not_found_rate_limit::{
+            NotFoundPenaltyCache, kako_not_found_penalty_middleware,
+            not_found_rate_limit_middleware,
+        },
         user_restriction::user_restriction_middleware,
     },
     repositories::{
@@ -464,7 +467,10 @@ fn create_app(app_state: AppState) -> Router {
         .route("/{boardKey}/dat/{threadId}", get(get_dat_txt))
         .route(
             "/{boardKey}/kako/{th4}/{th5}/{threadId}",
-            get(get_kako_dat_txt),
+            get(get_kako_dat_txt).route_layer(axum::middleware::from_fn_with_state(
+                app_state.clone(),
+                kako_not_found_penalty_middleware,
+            )),
         )
         .route("/api/terms", get(get_terms))
         .route("/api/boards", get(get_api_boards))
@@ -582,8 +588,6 @@ fn create_app(app_state: AppState) -> Router {
         app
     };
 
-    // Add 404 rate limit middleware as the outermost layer so penalized IPs are
-    // rejected as cheaply as possible, before any other request processing.
     app.layer(axum::middleware::from_fn_with_state(
         app_state,
         not_found_rate_limit_middleware,

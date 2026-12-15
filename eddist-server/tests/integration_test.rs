@@ -34,6 +34,48 @@ async fn test_dat_database_failure_does_not_increment_not_found_counter() {
 }
 
 #[tokio::test]
+async fn test_not_found_limit_blocks_only_kako_for_the_whole_ipv6_48() {
+    use eddist_core::redis_keys::not_found_access_count_key;
+    let ctx = TestContext::new().await;
+    let board_id = create_test_board(&ctx.pool, "bbs", "テスト板").await;
+    let (token_id, _) = create_test_authed_token(&ctx.pool, "127.0.0.1", "test-code").await;
+    let thread_id = create_test_thread(&ctx.pool, board_id, 1234567890, "スレッド", token_id).await;
+    create_test_response(&ctx.pool, board_id, thread_id, token_id, 1, "レス").await;
+
+    let get_from = |path: &'static str, ip: &'static str| {
+        ctx.server
+            .get(path)
+            .clear_headers()
+            .add_header("Cf-Connecting-IP", HeaderValue::from_static(ip))
+            .add_header("X-ASN-Num", "1")
+            .add_header("User-Agent", "eddist-integration-test")
+    };
+    ctx.redis_conn
+        .clone()
+        .set::<_, _, ()>(not_found_access_count_key("2001:db8:1::/48"), 100)
+        .await
+        .unwrap();
+
+    let missing = get_from("/bbs/dat/9999999999.dat", "2001:db8:1:a::1").await;
+    assert_eq!(missing.status_code(), 404);
+
+    let kako = get_from("/bbs/kako/1234/12345/1234567890.dat", "2001:db8:1:b::2").await;
+    assert_eq!(kako.status_code(), 429);
+    assert_eq!(
+        get_from("/bbs/subject.txt", "2001:db8:1:b::2")
+            .await
+            .status_code(),
+        200
+    );
+    assert_eq!(
+        get_from("/bbs/dat/1234567890.dat", "2001:db8:1:b::2")
+            .await
+            .status_code(),
+        200
+    );
+}
+
+#[tokio::test]
 async fn test_dat_board_without_board_info_is_not_found() {
     let ctx = TestContext::new().await;
     let board_id = create_test_board(&ctx.pool, "noinfo", "テスト板").await;
