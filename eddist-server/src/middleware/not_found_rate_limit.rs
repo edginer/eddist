@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
@@ -10,24 +11,23 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use redis::AsyncCommands as _;
 
 use eddist_core::redis_keys::not_found_access_count_key;
 
-use crate::{AppState, utils::get_origin_ip};
+use crate::{
+    AppState,
+    utils::{get_origin_ip, incr_fixed_window},
+};
 
-/// Window over which 404 accesses are counted.
-const NOT_FOUND_WINDOW_SECS: u64 = 60;
-/// Max 404 accesses allowed within the window before a penalty is applied.
+const NOT_FOUND_WINDOW_SECS: i64 = 60;
 const NOT_FOUND_THRESHOLD: i64 = 100;
-/// Duration for which a penalized IP is rejected with 429 on all endpoints.
 const NOT_FOUND_PENALTY: Duration = Duration::from_secs(5 * 60);
+/// Kako brute-forcing has come from one shared IPv6 /48 spread over hundreds of
+/// addresses, each staying under the threshold.
+const IPV6_PREFIX_SEGMENTS: usize = 3;
 
-/// In-memory cache of IPs currently penalized for excessive 404 access.
-///
-/// Only the 404 counter is shared via Redis (it must be consistent across
-/// requests); the penalty gate itself is checked on every request to every
-/// endpoint, so it is kept local to avoid a Redis round-trip per request.
+/// Only the 404 counter is shared via Redis; the penalty is checked before
+/// every kako read, so it stays local to avoid a Redis round-trip there.
 #[derive(Clone, Default)]
 pub struct NotFoundPenaltyCache {
     penalized_until: Arc<RwLock<HashMap<String, Instant>>>,
@@ -38,30 +38,42 @@ impl NotFoundPenaltyCache {
         Self::default()
     }
 
-    fn is_penalized(&self, ip: &str) -> bool {
-        // Fast path: most requests are reads (not-penalized, or still-penalized
-        // lookups), so check under a read lock first to avoid blocking other readers.
-        match self.penalized_until.read().unwrap().get(ip) {
+    fn is_penalized(&self, source: &str) -> bool {
+        match self.penalized_until.read().unwrap().get(source) {
             Some(until) if *until > Instant::now() => return true,
-            Some(_) => {} // expired; fall through to remove it under a write lock
+            Some(_) => {}
             None => return false,
         }
 
-        self.penalized_until.write().unwrap().remove(ip);
+        self.penalized_until.write().unwrap().remove(source);
         false
     }
 
-    fn penalize(&self, ip: &str) {
+    fn penalize(&self, source: &str) {
         self.penalized_until
             .write()
             .unwrap()
-            .insert(ip.to_string(), Instant::now() + NOT_FOUND_PENALTY);
+            .insert(source.to_string(), Instant::now() + NOT_FOUND_PENALTY);
+    }
+}
+
+/// IPv6 addresses collapse to their /48; anything unparsable is used verbatim
+/// as before.
+fn not_found_source(ip: &str) -> String {
+    match ip.trim().parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V4(v4)) => v4.to_string(),
+        Ok(IpAddr::V6(v6)) => {
+            let mut segments = [0u16; 8];
+            segments[..IPV6_PREFIX_SEGMENTS]
+                .copy_from_slice(&v6.segments()[..IPV6_PREFIX_SEGMENTS]);
+            format!("{}/48", std::net::Ipv6Addr::from(segments))
+        }
+        Err(_) => ip.to_string(),
     }
 }
 
 /// Paths probed internally (e.g. by k8s) without going through the CDN, so they
-/// never carry a `Cf-Connecting-IP`/`X-Forwarded-For` header. Skip the rate
-/// limiter entirely for these so health/metrics probes are never penalized.
+/// never carry a `Cf-Connecting-IP`/`X-Forwarded-For` header.
 const SKIP_PATHS: [&str; 2] = ["/health-check", "/metrics"];
 
 pub async fn not_found_rate_limit_middleware(
@@ -73,50 +85,51 @@ pub async fn not_found_rate_limit_middleware(
         return next.run(request).await;
     }
 
-    // No CDN-provided IP means the request bypassed the CDN (internal/probe
-    // traffic); there's nothing to key the 404 rate limiter on, so let it through.
-    let Some(ip) = get_origin_ip(request.headers()) else {
+    let Some(source) = get_origin_ip(request.headers()).map(not_found_source) else {
         return next.run(request).await;
     };
-    let ip = ip.to_string();
-
-    if state.not_found_penalty_cache.is_penalized(&ip) {
-        tracing::warn!("IP {ip} hit 404 rate limit penalty; rejecting with 429");
-        return (StatusCode::TOO_MANY_REQUESTS, "Too Many Requests").into_response();
-    }
 
     let response = next.run(request).await;
 
     if response.status() == StatusCode::NOT_FOUND {
         let mut redis_conn = state.redis_conn.clone();
-        let key = not_found_access_count_key(&ip);
+        let key = not_found_access_count_key(&source);
 
-        let count: i64 = match redis_conn.incr(&key, 1).await {
+        let count = match incr_fixed_window(&mut redis_conn, &key, NOT_FOUND_WINDOW_SECS).await {
             Ok(count) => count,
             Err(e) => {
-                tracing::error!("Failed to increment 404 counter for {ip}: {e}");
+                tracing::error!("Failed to increment 404 counter for {source}: {e}");
                 return response;
             }
         };
 
-        if count == 1
-            && let Err(e) = redis_conn
-                .expire::<_, ()>(&key, NOT_FOUND_WINDOW_SECS as i64)
-                .await
-        {
-            tracing::error!("Failed to set expiry on 404 counter for {ip}: {e}");
-        }
-
         if count > NOT_FOUND_THRESHOLD {
             tracing::warn!(
-                "IP {ip} exceeded 404 rate limit ({count} hits within {NOT_FOUND_WINDOW_SECS}s); penalizing for {}s",
+                "{source} exceeded 404 rate limit ({count} hits within {NOT_FOUND_WINDOW_SECS}s); blocking kako for {}s",
                 NOT_FOUND_PENALTY.as_secs()
             );
-            state.not_found_penalty_cache.penalize(&ip);
+            state.not_found_penalty_cache.penalize(&source);
         }
     }
 
     response
+}
+
+/// Rejects penalized sources before the handler reads R2. Other endpoints stay
+/// open because a /48 can be shared by unrelated clients.
+pub async fn kako_not_found_penalty_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Some(source) = get_origin_ip(request.headers()).map(not_found_source)
+        && state.not_found_penalty_cache.is_penalized(&source)
+    {
+        tracing::warn!("{source} is under 404 rate limit penalty; rejecting kako with 429");
+        return (StatusCode::TOO_MANY_REQUESTS, "Too Many Requests").into_response();
+    }
+
+    next.run(request).await
 }
 
 #[cfg(test)]
@@ -130,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn test_penalize_marks_ip_as_penalized() {
+    fn test_penalize_marks_source_as_penalized() {
         let cache = NotFoundPenaltyCache::new();
         cache.penalize("203.0.113.1");
         assert!(cache.is_penalized("203.0.113.1"));
@@ -153,5 +166,28 @@ mod tests {
                 .unwrap()
                 .contains_key("203.0.113.1")
         );
+    }
+
+    #[test]
+    fn test_ipv6_addresses_share_their_48() {
+        for ip in [
+            "2001:db8:1::1",
+            "2001:db8:1:ffff:ffff:ffff:ffff:ffff",
+            "2001:0db8:0001:0002::abcd",
+        ] {
+            assert_eq!(not_found_source(ip), "2001:db8:1::/48", "{ip}");
+        }
+        assert_eq!(not_found_source("2001:db8:2::1"), "2001:db8:2::/48");
+    }
+
+    #[test]
+    fn test_ipv4_stays_per_address() {
+        assert_eq!(not_found_source("203.0.113.1"), "203.0.113.1");
+        assert_eq!(not_found_source("::ffff:203.0.113.1"), "203.0.113.1");
+    }
+
+    #[test]
+    fn test_unparsable_source_is_kept_verbatim() {
+        assert_eq!(not_found_source("localhost"), "localhost");
     }
 }
