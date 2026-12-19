@@ -258,7 +258,13 @@ async fn test_author_id_search_for_everyone_is_limited_per_client_ip() {
 
     let today = eddist_core::utils::jst_date(Utc::now());
     let path = &format!("/api/experiment/author-id-search/{today}/AbC.123_x");
-    let request = |ip: &str| ctx.server.get(path).add_header("x-forwarded-for", ip);
+    // Replaces the server-wide `CF-Connecting-IP: localhost` so each request has its own client IP.
+    let request = |ip: &str| {
+        ctx.server
+            .get(path)
+            .clear_headers()
+            .add_header("cf-connecting-ip", ip)
+    };
 
     let found = request("192.0.2.1").await;
     found.assert_status_ok();
