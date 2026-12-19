@@ -1,29 +1,36 @@
 use axum::{
     Json,
     extract::{Path, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::CookieJar;
 use chrono::{NaiveDate, Utc};
 use eddist_core::{
-    domain::board::validate_board_key,
-    redis_keys::{AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY, author_id_search_user_rate_limit_key},
+    domain::{board::validate_board_key, ip_addr::ReducedIpAddr},
+    redis_keys::{
+        AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY, author_id_search_ip_rate_limit_key,
+        author_id_search_user_rate_limit_key,
+    },
     server_settings::author_id_search_window,
     utils::to_ja_datetime,
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     AppState,
     repositories::response_lookup_repository::PAGE_SIZE,
     services::{
-        AppService, BoardLookupError, board_info_service::BoardInfoServiceInput,
-        server_settings_cache::ServerSettingKey, user_page_service::UserPageError,
+        AppService, BoardLookupError,
+        board_info_service::BoardInfoServiceInput,
+        server_settings_cache::{AuthorIdSearchMode, ServerSettingKey},
+        user_page_service::UserPageError,
     },
-    utils::incr_fixed_window,
+    utils::{get_origin_ip, incr_fixed_window},
 };
 
+/// Applies per registered user, or per reduced client IP when anyone may search.
 const USER_WINDOW: i64 = 60;
 const USER_LIMIT: i64 = 10;
 const GLOBAL_WINDOW: i64 = 1;
@@ -73,6 +80,20 @@ impl SearchTarget {
     }
 }
 
+enum Requester {
+    User(Uuid),
+    Anonymous(String),
+}
+
+impl Requester {
+    fn rate_limit_key(&self) -> String {
+        match self {
+            Self::User(user_id) => author_id_search_user_rate_limit_key(*user_id),
+            Self::Anonymous(reduced_ip) => author_id_search_ip_rate_limit_key(reduced_ip),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct LookupPage {
     date: NaiveDate,
@@ -95,8 +116,9 @@ pub(crate) async fn get_author_id_search(
     State(state): State<AppState>,
     Path(path): Path<SearchPath>,
     jar: CookieJar,
+    headers: HeaderMap,
 ) -> Response {
-    respond(lookup(&state, path, jar).await)
+    respond(lookup(&state, path, jar, &headers).await)
 }
 
 fn respond(result: Result<LookupPage, Response>) -> Response {
@@ -117,24 +139,33 @@ async fn lookup(
     state: &AppState,
     path: SearchPath,
     jar: CookieJar,
+    headers: &HeaderMap,
 ) -> Result<LookupPage, Response> {
     let settings = state.ctx.server_settings.snapshot();
-    if !settings.is_enabled(ServerSettingKey::EnableAuthorIdSearch) {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    }
     let window = author_id_search_window(
         Utc::now(),
         settings.get(ServerSettingKey::AuthorIdSearchDays),
     );
 
-    let session = jar
-        .get("user-sid")
-        .ok_or_else(|| StatusCode::UNAUTHORIZED.into_response())?;
     let user_page = state.services.user_page();
-    let user_id = user_page
-        .session_user_id(session.value())
-        .await
-        .map_err(auth_error)?;
+    let requester = match settings.author_id_search_mode() {
+        AuthorIdSearchMode::Off => return Err(StatusCode::NOT_FOUND.into_response()),
+        AuthorIdSearchMode::RegisteredOnly => {
+            let session = jar
+                .get("user-sid")
+                .ok_or_else(|| StatusCode::UNAUTHORIZED.into_response())?;
+            let user_id = user_page
+                .session_user_id(session.value())
+                .await
+                .map_err(auth_error)?;
+            Requester::User(user_id)
+        }
+        AuthorIdSearchMode::Everyone | AuthorIdSearchMode::EveryoneHidden => {
+            // Requests that bypass the CDN carry no client IP and share one bucket.
+            let ip = get_origin_ip(headers).unwrap_or("unknown");
+            Requester::Anonymous(ReducedIpAddr::from(ip.to_owned()).to_string())
+        }
+    };
 
     let target = match (&path.date, &path.author_id) {
         (Some(date), Some(author_id)) => Some(
@@ -155,11 +186,7 @@ async fn lookup(
     if target.is_some() {
         let mut redis = state.redis_conn.clone();
         for (key, window, limit) in [
-            (
-                author_id_search_user_rate_limit_key(user_id),
-                USER_WINDOW,
-                USER_LIMIT,
-            ),
+            (requester.rate_limit_key(), USER_WINDOW, USER_LIMIT),
             (
                 AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY.to_owned(),
                 GLOBAL_WINDOW,
@@ -179,7 +206,9 @@ async fn lookup(
         }
     }
 
-    user_page.enabled_user(user_id).await.map_err(auth_error)?;
+    if let Requester::User(user_id) = requester {
+        user_page.enabled_user(user_id).await.map_err(auth_error)?;
+    }
 
     let board = state
         .services

@@ -13,7 +13,9 @@ async fn test_author_id_search_authentication_limits_and_live_and_archived_resul
         redis_keys::{
             AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY, author_id_search_user_rate_limit_key,
         },
-        server_settings::{KEY_AUTHOR_ID_SEARCH_DAYS, KEY_ENABLE_AUTHOR_ID_SEARCH},
+        server_settings::{
+            KEY_AUTHOR_ID_SEARCH_DAYS, KEY_AUTHOR_ID_SEARCH_MODE, KEY_ENABLE_IDP_LINKING,
+        },
     };
     use uuid::Uuid;
 
@@ -21,7 +23,8 @@ async fn test_author_id_search_authentication_limits_and_live_and_archived_resul
     let yesterday = today - TimeDelta::days(1);
     let start = (today.and_hms_opt(0, 0, 0).unwrap() - TimeDelta::hours(9)).and_utc();
     let ctx = TestContext::with_server_settings(&[
-        (KEY_ENABLE_AUTHOR_ID_SEARCH, "true"),
+        (KEY_AUTHOR_ID_SEARCH_MODE, "registered_only"),
+        (KEY_ENABLE_IDP_LINKING, "true"),
         (KEY_AUTHOR_ID_SEARCH_DAYS, "2"),
     ])
     .await;
@@ -34,7 +37,7 @@ async fn test_author_id_search_authentication_limits_and_live_and_archived_resul
     };
     assert_eq!(
         enabled_features().await,
-        serde_json::json!(["author_id_search"])
+        serde_json::json!(["user_registration", "author_id_search"])
     );
 
     let search =
@@ -212,14 +215,74 @@ async fn test_author_id_search_authentication_limits_and_live_and_archived_resul
     assert_eq!(limited.status_code(), 429);
     assert_eq!(limited.header("retry-after"), "60");
 
-    ctx.set_server_setting(KEY_ENABLE_AUTHOR_ID_SEARCH, "false")
+    ctx.set_server_setting(KEY_AUTHOR_ID_SEARCH_MODE, "off")
         .await;
     let closed = request(path, "enabled").await;
     assert_eq!(closed.status_code(), 404);
     assert_eq!(closed.header("cache-control"), "private, no-store");
     let user_count: i64 = ctx.redis_conn.clone().get(&user_limit_key).await.unwrap();
     assert_eq!(user_count, 11);
+    assert_eq!(
+        enabled_features().await,
+        serde_json::json!(["user_registration"])
+    );
+
+    // Nobody can log in while IdP linking is off, so registered_only closes the search.
+    ctx.set_server_setting(KEY_AUTHOR_ID_SEARCH_MODE, "registered_only")
+        .await;
+    ctx.set_server_setting(KEY_ENABLE_IDP_LINKING, "false")
+        .await;
+    assert_eq!(request(path, "enabled").await.status_code(), 404);
     assert_eq!(enabled_features().await, serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn test_author_id_search_for_everyone_is_limited_per_client_ip() {
+    use chrono::Utc;
+    use eddist_core::{
+        redis_keys::author_id_search_ip_rate_limit_key, server_settings::KEY_AUTHOR_ID_SEARCH_MODE,
+    };
+
+    let ctx = TestContext::with_server_settings(&[(KEY_AUTHOR_ID_SEARCH_MODE, "everyone")]).await;
+    let enabled_features = async || {
+        ctx.server
+            .get("/.well-known/appspecific/cc.eddibb.eddist.json")
+            .await
+            .json::<serde_json::Value>()["enabled_features"]
+            .clone()
+    };
+    assert_eq!(
+        enabled_features().await,
+        serde_json::json!(["author_id_search"])
+    );
+
+    let today = eddist_core::utils::jst_date(Utc::now());
+    let path = &format!("/api/experiment/author-id-search/{today}/AbC.123_x");
+    let request = |ip: &str| ctx.server.get(path).add_header("x-forwarded-for", ip);
+
+    let found = request("192.0.2.1").await;
+    found.assert_status_ok();
+    assert_eq!(
+        found.json::<serde_json::Value>()["posts"],
+        serde_json::json!([])
+    );
+
+    // Addresses in one IPv6 /64 share a budget; other clients keep theirs.
+    ctx.redis_conn
+        .clone()
+        .set_ex::<_, _, ()>(author_id_search_ip_rate_limit_key("2001:db8:0:1"), 10, 60)
+        .await
+        .unwrap();
+    let limited = request("2001:db8:0:1::2").await;
+    assert_eq!(limited.status_code(), 429);
+    assert_eq!(limited.header("retry-after"), "60");
+    request("192.0.2.2").await.assert_status_ok();
+
+    // everyone_hidden keeps the API open but tells web clients not to offer it.
+    ctx.set_server_setting(KEY_AUTHOR_ID_SEARCH_MODE, "everyone_hidden")
+        .await;
+    assert_eq!(enabled_features().await, serde_json::json!([]));
+    request("192.0.2.3").await.assert_status_ok();
 }
 
 #[tokio::test]

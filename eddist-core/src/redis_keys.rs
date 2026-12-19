@@ -40,6 +40,10 @@ pub fn author_id_search_user_rate_limit_key(user_id: uuid::Uuid) -> String {
     format!("author_id_search:rate_limit:user:{user_id}")
 }
 
+pub fn author_id_search_ip_rate_limit_key(reduced_ip: &str) -> String {
+    format!("author_id_search:rate_limit:ip:{reduced_ip}")
+}
+
 pub fn user_reg_temp_url_register_key(temp_url_query: &str) -> String {
     format!("userreg:tempurl:register:{temp_url_query}")
 }

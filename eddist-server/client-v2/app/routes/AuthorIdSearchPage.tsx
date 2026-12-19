@@ -1,4 +1,5 @@
 import { data, Form, Link, redirect, useNavigation } from "react-router";
+import { DEFAULT_CLIENT_CONFIG, fetchClientConfig } from "~/api-client/client-config";
 import { PageMetadata } from "~/components/PageMetadata";
 import {
   authorIdSearchPath,
@@ -54,6 +55,15 @@ export const loader = async ({ context, params, request }: Route.LoaderArgs) => 
   }
 
   const requestUrl = new URL(request.url);
+  const baseUrl = context.EDDIST_SERVER_URL ?? import.meta.env.VITE_EDDIST_SERVER_URL;
+  // The everyone_hidden mode serves the search only through the API, so the page exists only when advertised.
+  const clientConfig = await fetchClientConfig({ baseUrl: baseUrl || requestUrl.origin }).catch(
+    () => DEFAULT_CLIENT_CONFIG,
+  );
+  if (!clientConfig.enable_author_id_search) {
+    throw new Response("Not Found", { status: 404 });
+  }
+
   // The search form submits a query string; every search result lives at exactly one path.
   const queryId = requestUrl.searchParams.get("id");
   if (queryId) {
@@ -78,8 +88,14 @@ export const loader = async ({ context, params, request }: Route.LoaderArgs) => 
   const id = params.authorId ? fromPathAuthorId(params.authorId) : null;
   const page = { boardKey, id, canonicalUrl, bbsName, result: null as LookupPage | null };
 
+  const apiHeaders = new Headers();
   const sid = parseCookie(request.headers.get("Cookie") ?? "", "user-sid");
-  const baseUrl = context.EDDIST_SERVER_URL ?? import.meta.env.VITE_EDDIST_SERVER_URL;
+  if (sid) apiHeaders.set("Cookie", `user-sid=${sid}`);
+  // Anonymous searches are rate-limited per client IP, which eddist-server reads from these headers.
+  for (const name of ["Cf-Connecting-IP", "X-Forwarded-For"]) {
+    const value = request.headers.get(name);
+    if (value) apiHeaders.set(name, value);
+  }
   const apiPath = [boardKey, "author-id-search", params.date, params.authorId, params.page]
     .filter((segment) => segment !== undefined)
     .map((segment) => encodeURIComponent(segment))
@@ -87,7 +103,7 @@ export const loader = async ({ context, params, request }: Route.LoaderArgs) => 
   const url = new URL(`/api/${apiPath}`, baseUrl || requestUrl.origin);
   try {
     const response = await fetch(url, {
-      headers: sid ? { Cookie: `user-sid=${sid}` } : undefined,
+      headers: apiHeaders,
       redirect: "error",
       cache: "no-store",
       signal: request.signal,

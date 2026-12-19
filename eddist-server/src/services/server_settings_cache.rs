@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-pub use eddist_core::server_settings::ServerSettingKey;
+pub use eddist_core::server_settings::{AuthorIdSearchMode, ServerSettingKey};
 
 use crate::repositories::server_settings_repository::ServerSettingsRepository;
 
@@ -20,6 +20,13 @@ impl ServerSettingsSnapshot {
 
     pub fn is_enabled(&self, key: ServerSettingKey) -> bool {
         self.get(key) == Some("true")
+    }
+
+    pub fn author_id_search_mode(&self) -> AuthorIdSearchMode {
+        AuthorIdSearchMode::resolve(
+            self.get(ServerSettingKey::AuthorIdSearchMode),
+            self.is_enabled(ServerSettingKey::EnableIdpLinking),
+        )
     }
 }
 

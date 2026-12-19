@@ -5,7 +5,7 @@ pub const KEY_AI_OPENAI_API_KEY: &str = "ai.openai_api_key";
 pub const KEY_AI_MODERATION_ON_RES: &str = "ai.moderation_on_res";
 pub const KEY_AI_MODERATION_ON_THREAD: &str = "ai.moderation_on_thread";
 pub const KEY_ENABLE_SAFE_MODE: &str = "bbs.enable_safe_mode";
-pub const KEY_ENABLE_AUTHOR_ID_SEARCH: &str = "bbs.enable_author_id_search";
+pub const KEY_AUTHOR_ID_SEARCH_MODE: &str = "bbs.author_id_search_mode";
 pub const KEY_AUTHOR_ID_SEARCH_DAYS: &str = "bbs.author_id_search_days";
 pub const KEY_AI_LLM_MODERATION_ON_THREAD: &str = "ai.llm_moderation_on_thread";
 pub const KEY_AI_LLM_MODERATION_UNSAFE_THREADS: &str = "ai.llm_moderation_unsafe_threads";
@@ -21,7 +21,7 @@ pub enum ServerSettingKey {
     AiModerationOnRes,
     AiModerationOnThread,
     EnableSafeMode,
-    EnableAuthorIdSearch,
+    AuthorIdSearchMode,
     AuthorIdSearchDays,
     AiLlmModerationOnThread,
     AiLlmModerationUnsafeThreads,
@@ -40,7 +40,7 @@ impl ServerSettingKey {
             Self::AiModerationOnRes => KEY_AI_MODERATION_ON_RES,
             Self::AiModerationOnThread => KEY_AI_MODERATION_ON_THREAD,
             Self::EnableSafeMode => KEY_ENABLE_SAFE_MODE,
-            Self::EnableAuthorIdSearch => KEY_ENABLE_AUTHOR_ID_SEARCH,
+            Self::AuthorIdSearchMode => KEY_AUTHOR_ID_SEARCH_MODE,
             Self::AuthorIdSearchDays => KEY_AUTHOR_ID_SEARCH_DAYS,
             Self::AiLlmModerationOnThread => KEY_AI_LLM_MODERATION_ON_THREAD,
             Self::AiLlmModerationUnsafeThreads => KEY_AI_LLM_MODERATION_UNSAFE_THREADS,
@@ -58,7 +58,7 @@ impl ServerSettingKey {
         ServerSettingKey::AiModerationOnRes,
         ServerSettingKey::AiModerationOnThread,
         ServerSettingKey::EnableSafeMode,
-        ServerSettingKey::EnableAuthorIdSearch,
+        ServerSettingKey::AuthorIdSearchMode,
         ServerSettingKey::AuthorIdSearchDays,
         ServerSettingKey::AiLlmModerationOnThread,
         ServerSettingKey::AiLlmModerationUnsafeThreads,
@@ -88,8 +88,8 @@ impl ServerSettingKey {
             Self::EnableSafeMode => {
                 "Enable safe mode thread filtering — hides threads with unsafe content from clients that support it (true/false)"
             }
-            Self::EnableAuthorIdSearch => {
-                "Enable author ID search for registered users (true/false)"
+            Self::AuthorIdSearchMode => {
+                "Who can search posts by author ID: off (default), registered_only (treated as off while IdP linking is disabled), everyone, or everyone_hidden (everyone, but only through the API; web clients hide it)"
             }
             Self::AuthorIdSearchDays => {
                 "JST days searchable by author ID, including today (default: 1, clamped to 1-31); eddist-cron cleanup-response-lookup deletes older index rows"
@@ -117,6 +117,32 @@ impl std::fmt::Display for ServerSettingKey {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorIdSearchMode {
+    Off,
+    RegisteredOnly,
+    Everyone,
+    EveryoneHidden,
+}
+
+impl AuthorIdSearchMode {
+    /// Resolves the setting to the mode in effect. Unknown values fail closed, and
+    /// `registered_only` is off while nobody can register or log in.
+    pub fn resolve(value: Option<&str>, idp_linking_enabled: bool) -> Self {
+        match value.map(str::trim) {
+            Some("registered_only") if idp_linking_enabled => Self::RegisteredOnly,
+            Some("everyone") => Self::Everyone,
+            Some("everyone_hidden") => Self::EveryoneHidden,
+            _ => Self::Off,
+        }
+    }
+
+    /// Whether web clients should offer the search in their UI.
+    pub fn is_advertised(self) -> bool {
+        matches!(self, Self::RegisteredOnly | Self::Everyone)
+    }
+}
+
 const DEFAULT_AUTHOR_ID_SEARCH_DAYS: u32 = 1;
 const MAX_AUTHOR_ID_SEARCH_DAYS: u32 = 31;
 
@@ -135,4 +161,28 @@ pub fn author_id_search_window(
     let today = crate::utils::jst_date(now);
     let days = author_id_search_days(days_setting);
     today - chrono::TimeDelta::days(i64::from(days) - 1)..=today
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AuthorIdSearchMode::{self, *};
+
+    #[test]
+    fn author_id_search_mode_resolves_to_mode_in_effect() {
+        for (value, idp_linking_enabled, expected) in [
+            (None, true, Off),
+            (Some("off"), true, Off),
+            (Some("true"), true, Off),
+            (Some("registered_only"), true, RegisteredOnly),
+            (Some("registered_only"), false, Off),
+            (Some(" everyone "), false, Everyone),
+            (Some("everyone_hidden"), false, EveryoneHidden),
+        ] {
+            assert_eq!(
+                AuthorIdSearchMode::resolve(value, idp_linking_enabled),
+                expected,
+                "{value:?}, {idp_linking_enabled}"
+            );
+        }
+    }
 }

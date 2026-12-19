@@ -402,7 +402,8 @@ async fn get_app_metadata(State(state): State<AppState>) -> impl IntoResponse {
             .is_enabled(ServerSettingKey::EnableSafeMode)
             .then_some(AppFeature::SafeMode),
         settings
-            .is_enabled(ServerSettingKey::EnableAuthorIdSearch)
+            .author_id_search_mode()
+            .is_advertised()
             .then_some(AppFeature::AuthorIdSearch),
     ]
     .into_iter()
