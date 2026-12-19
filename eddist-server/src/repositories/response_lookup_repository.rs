@@ -19,7 +19,6 @@ pub(crate) struct LookupCandidate {
     pub(crate) thread_number: Option<i64>,
     pub(crate) title: Option<String>,
     pub(crate) is_abone: Option<bool>,
-    pub(crate) res_order: Option<i32>,
     pub(crate) author_name: Option<String>,
     pub(crate) body: Option<String>,
 }
@@ -69,13 +68,6 @@ impl ResponseLookupRepository {
                     archived_response_col(archived_response::Column::IsAbone),
                 ]),
                 Alias::new("is_abone"),
-            )
-            .expr_as(
-                Func::coalesce([
-                    response_col(response::Column::ResOrder),
-                    archived_response_col(archived_response::Column::ResOrder),
-                ]),
-                Alias::new("res_order"),
             )
             .expr_as(
                 Func::coalesce([

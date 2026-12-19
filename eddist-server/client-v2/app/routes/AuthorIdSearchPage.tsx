@@ -15,7 +15,6 @@ interface LookupPost {
   posted_at: string;
   thread_number: number;
   title: string;
-  res_order: number;
   name: string;
   body: string;
 }
@@ -109,14 +108,6 @@ export const loader = async ({ context, params, request }: Route.LoaderArgs) => 
     return data({ ...page, status: 503 }, { status: 503 });
   }
 };
-
-const postTime = new Intl.DateTimeFormat("ja-JP", {
-  timeZone: "Asia/Tokyo",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
 
 const failureMessages: Record<number, string> = {
   400: "投稿 ID と日付を確認して、もう一度検索してください。",
@@ -228,13 +219,12 @@ export default function AuthorIdSearchPage({ loaderData }: Route.ComponentProps)
                         </span>
                       </h2>
                       <ul className="divide-y divide-gray-200 dark:divide-gray-700">
-                        {thread.posts.map((post) => (
-                          <li key={post.res_order} className="px-4 py-3">
+                        {thread.posts.map((post, index) => (
+                          // biome-ignore lint/suspicious/noArrayIndexKey: posts never reorder within a result page
+                          <li key={index} className="px-4 py-3">
                             <div className="text-sm text-gray-500 dark:text-gray-400">
-                              {post.res_order} {processPostName(post.name)}{" "}
-                              <time dateTime={post.posted_at} className="font-mono tabular-nums">
-                                {postTime.format(new Date(post.posted_at))}
-                              </time>
+                              {processPostName(post.name)}{" "}
+                              <span className="tabular-nums">{post.posted_at}</span>
                             </div>
                             <div
                               className="mt-1 wrap-break-word text-gray-800 dark:text-gray-200"

@@ -5,11 +5,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::CookieJar;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{NaiveDate, Utc};
 use eddist_core::{
     domain::board::validate_board_key,
     redis_keys::{AUTHOR_ID_SEARCH_GLOBAL_RATE_LIMIT_KEY, author_id_search_user_rate_limit_key},
     server_settings::author_id_search_window,
+    utils::to_ja_datetime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,10 +84,9 @@ struct LookupPage {
 
 #[derive(Serialize)]
 struct LookupPost {
-    posted_at: DateTime<Utc>,
+    posted_at: String,
     thread_number: i64,
     title: String,
-    res_order: i32,
     name: String,
     body: String,
 }
@@ -224,10 +224,9 @@ async fn lookup(
                 return None;
             }
             Some(LookupPost {
-                posted_at: candidate.created_at.and_utc(),
+                posted_at: to_ja_datetime(candidate.created_at.and_utc()),
                 thread_number: candidate.thread_number?,
                 title: candidate.title?,
-                res_order: candidate.res_order?,
                 name: candidate
                     .author_name
                     .filter(|name| !name.is_empty())

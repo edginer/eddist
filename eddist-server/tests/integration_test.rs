@@ -2,7 +2,7 @@ mod common;
 
 use axum::body::Bytes;
 use common::{TestContext, fixtures::*};
-use eddist_core::redis_keys::thread_cache_key;
+use eddist_core::{redis_keys::thread_cache_key, utils::to_ja_datetime};
 use http::{HeaderName, HeaderValue};
 use redis::AsyncCommands;
 
@@ -135,11 +135,18 @@ async fn test_author_id_search_authentication_limits_and_live_and_archived_resul
     let posts = page["posts"].as_array().unwrap();
     assert_eq!(posts.len(), 50);
     assert_eq!(posts[0]["title"], "通常");
-    assert_eq!(posts[0]["res_order"], 1);
+    assert_eq!(
+        posts[0]["posted_at"],
+        to_ja_datetime(start + TimeDelta::seconds(1))
+    );
+    assert!(posts[0].get("res_order").is_none());
     assert_eq!(posts[0]["name"], "ポッドの名無し");
     assert_eq!(posts[0]["body"], "body");
     assert_eq!(posts[1]["title"], "過去ログ");
-    assert_eq!(posts[1]["res_order"], 3);
+    assert_eq!(
+        posts[1]["posted_at"],
+        to_ja_datetime(start + TimeDelta::seconds(3))
+    );
     assert_eq!(posts[1]["body"], "body");
     assert!(posts[2].is_null());
     assert!(posts[3].is_null());
