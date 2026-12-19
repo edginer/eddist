@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use eddist_entity::response_lookup::ResponseLookupBuffer;
+
 use crate::{
     config::AppConfig,
     domain::service::{
@@ -24,6 +26,7 @@ pub struct AppContext {
     pub user_restrictions: UserRestrictionCache,
     pub board_info: BoardInfoCache,
     pub stats: StatsCounter,
+    pub response_lookup: ResponseLookupBuffer,
     pub user_creation_rate_limit: UserCreationRateLimit,
     pub oidc_clients: Arc<OidcClientRegistry>,
     pub background_tasks: BackgroundTasks,

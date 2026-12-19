@@ -216,3 +216,60 @@ async fn delete_stale_authed_tokens_keeps_referenced_and_recent_tokens() -> anyh
 
     Ok(())
 }
+
+#[tokio::test]
+async fn delete_response_lookup_before_keeps_searchable_days() -> anyhow::Result<()> {
+    use eddist_core::server_settings::{KEY_AUTHOR_ID_SEARCH_DAYS, author_id_search_window};
+    use sea_orm::{ConnectionTrait, Statement};
+
+    let test_db = setup_database().await?;
+    let db = &test_db.db;
+    let repo = Repository::new(db.clone());
+    assert_eq!(
+        repo.get_server_setting(KEY_AUTHOR_ID_SEARCH_DAYS).await?,
+        None
+    );
+
+    db.execute_unprepared(&format!(
+        "INSERT INTO server_settings (id, setting_key, value, created_at, updated_at)
+         VALUES (UUID_TO_BIN(UUID()), '{KEY_AUTHOR_ID_SEARCH_DAYS}', '2', NOW(3), NOW(3))"
+    ))
+    .await?;
+
+    let window = author_id_search_window(
+        Utc::now(),
+        repo.get_server_setting(KEY_AUTHOR_ID_SEARCH_DAYS)
+            .await?
+            .as_deref(),
+    );
+    let (oldest, today) = (*window.start(), *window.end());
+    assert_eq!(oldest, today - TimeDelta::days(1));
+
+    for (age, count) in [(0, 1), (1, 1), (2, 3), (10, 1)] {
+        for _ in 0..count {
+            db.execute_unprepared(&format!(
+                "INSERT INTO daily_response_lookup
+                 VALUES ('{}', UUID_TO_BIN(UUID()), 'AbC.123/x', NOW(3), UUID_TO_BIN(UUID()))",
+                today - TimeDelta::days(age)
+            ))
+            .await?;
+        }
+    }
+
+    assert_eq!(repo.delete_response_lookup_before(oldest, 3).await?, 3);
+    assert_eq!(repo.delete_response_lookup_before(oldest, 3).await?, 1);
+
+    let remaining: Vec<chrono::NaiveDate> = db
+        .query_all_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT day_jst FROM daily_response_lookup ORDER BY day_jst",
+        ))
+        .await?
+        .into_iter()
+        .map(|row| row.try_get("", "day_jst"))
+        .collect::<Result<_, _>>()?;
+
+    assert_eq!(remaining, [today - TimeDelta::days(1), today]);
+
+    Ok(())
+}

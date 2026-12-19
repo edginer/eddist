@@ -6,6 +6,7 @@ export default [
   route("notices/:slug", "routes/NoticeDetailPage.tsx"),
   route("terms", "routes/TermsPage.tsx"),
   route(":boardKey", "routes/ThreadListPage.tsx"),
+  route(":boardKey/author-id-search/:date?/:authorId?/:page?", "routes/AuthorIdSearchPage.tsx"),
   route(":boardKey/:threadKey", "routes/ThreadPage.tsx"),
   route("*", "routes/NotFoundPage.tsx"),
 ] satisfies RouteConfig;

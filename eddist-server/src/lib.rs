@@ -11,6 +11,7 @@ pub mod repositories {
     pub mod captcha_config_repository;
     pub mod idp_repository;
     pub mod notice_repository;
+    pub(crate) mod response_lookup_repository;
     pub mod server_settings_repository;
     pub mod stats_repository;
     pub mod terms_repository;
@@ -54,6 +55,7 @@ pub(crate) mod external {
 pub(crate) mod utils;
 mod routes {
     pub mod auth_code;
+    pub mod author_id_search;
     pub mod bbs_cgi;
     pub mod dat_routing;
     pub mod ng_id;

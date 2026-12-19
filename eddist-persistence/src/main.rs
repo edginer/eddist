@@ -16,6 +16,7 @@ use eddist_core::{
     tracing::init_tracing,
     utils::{is_authed_token_backup_enabled, is_prod},
 };
+use eddist_entity::response_lookup::ResponseLookupBuffer;
 use sea_orm::{ConnectOptions, Database};
 use tokio::join;
 
@@ -32,6 +33,7 @@ async fn main() -> anyhow::Result<()> {
     let (ctrl_c_tx, _) = tokio::sync::broadcast::channel::<()>(1);
     let ctrl_c_sub_persitence = ctrl_c_tx.subscribe();
     let ctrl_c_sub_sub = ctrl_c_tx.subscribe();
+    let ctrl_c_sub_lookup = ctrl_c_tx.subscribe();
 
     tokio::spawn(shutdown::run_shutdown_server(ctrl_c_tx));
 
@@ -85,16 +87,32 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let subscribe_handle = tokio::spawn(async move { sub_repo.subscribe().await });
+    let response_lookup = ResponseLookupBuffer::new(db.clone());
     let persistence_handle = tokio::spawn(persistence::run_persistence_loop(
         conn,
         db,
+        response_lookup.clone(),
         ctrl_c_sub_persitence,
     ));
+    let lookup_handle = tokio::spawn({
+        let response_lookup = response_lookup.clone();
+        let mut shutdown = ctrl_c_sub_lookup;
+        async move {
+            response_lookup
+                .run_flush_loop(async move {
+                    let _ = shutdown.recv().await;
+                })
+                .await
+        }
+    });
 
-    match join!(subscribe_handle, persistence_handle) {
-        (Ok(_), Ok(_)) => {}
+    match join!(subscribe_handle, persistence_handle, lookup_handle) {
+        (Ok(_), Ok(_), Ok(_)) => {}
         _ => panic!(),
     }
 
+    if let Err(error) = response_lookup.flush().await {
+        tracing::error!(%error, "Failed to flush post ID lookup on shutdown");
+    }
     Ok(())
 }

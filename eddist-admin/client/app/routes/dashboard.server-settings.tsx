@@ -1,4 +1,4 @@
-import { Button, Checkbox, HelperText, Label, Textarea, TextInput } from "flowbite-react";
+import { Button, Checkbox, HelperText, Label, Select, Textarea, TextInput } from "flowbite-react";
 import { useEffect, useMemo, useState } from "react";
 import { getServerSettings, useUpsertServerSetting } from "~/hooks/queries";
 
@@ -23,6 +23,13 @@ type SettingDefinition =
       description: string;
       type: "textarea";
       placeholder?: string;
+    }
+  | {
+      key: string;
+      label: string;
+      description: string;
+      type: "select";
+      options: { value: string; label: string }[];
     };
 
 const KNOWN_SETTINGS: SettingDefinition[] = [
@@ -77,6 +84,27 @@ const KNOWN_SETTINGS: SettingDefinition[] = [
     type: "boolean",
   },
   {
+    key: "bbs.author_id_search_mode",
+    label: "Author ID Search",
+    description:
+      "Who can search posts by author ID. Posts are not indexed while off, so turning it on covers only later posts. Registered users only is treated as off while IdP linking is disabled. Everyone (API only) keeps the search out of the web client. Server settings refresh every 5 minutes.",
+    type: "select",
+    options: [
+      { value: "off", label: "Off" },
+      { value: "registered_only", label: "Registered users only" },
+      { value: "everyone", label: "Everyone" },
+      { value: "everyone_hidden", label: "Everyone (API only)" },
+    ],
+  },
+  {
+    key: "bbs.author_id_search_days",
+    label: "Author ID Search Days",
+    description:
+      "Number of JST days that can be searched, including today (default 1, max 31). The eddist-cron cleanup-response-lookup job deletes older index rows.",
+    type: "text",
+    placeholder: "1",
+  },
+  {
     key: "ai.llm_moderation_on_thread",
     label: "Enable LLM Moderation for Threads",
     description:
@@ -118,6 +146,13 @@ const MASKED_VALUE = "***";
 
 const isSensitive = (def: SettingDefinition) => def.type === "text" && def.sensitive === true;
 
+/** The value a setting has when nothing is stored, matching what the server assumes. */
+const defaultValue = (def: SettingDefinition) => {
+  if (def.type === "boolean") return "false";
+  if (def.type === "select") return def.options[0].value;
+  return "";
+};
+
 const ServerSettings = () => {
   const { data: settings } = getServerSettings();
   const upsertMutation = useUpsertServerSetting();
@@ -134,10 +169,8 @@ const ServerSettings = () => {
     const initial: Record<string, string> = {};
     for (const def of KNOWN_SETTINGS) {
       const existing = settingMap.get(def.key);
-      if (def.type === "boolean") {
-        initial[def.key] = existing?.value ?? "false";
-      } else if (!isSensitive(def)) {
-        initial[def.key] = existing?.value ?? "";
+      if (!isSensitive(def)) {
+        initial[def.key] = existing?.value ?? defaultValue(def);
       } else {
         // Server returns "***" for sensitive fields already set; start empty so the user types a new value.
         initial[def.key] = "";
@@ -161,19 +194,8 @@ const ServerSettings = () => {
         const existing = settingMap.get(def.key);
         const newValue = values[def.key] ?? "";
 
-        if (def.type === "boolean") {
-          const savedValue = existing?.value ?? "false";
-          if (newValue !== savedValue) {
-            await upsertMutation.mutateAsync({
-              body: {
-                setting_key: def.key,
-                value: newValue,
-                description: def.description,
-              },
-            });
-          }
-        } else if (!isSensitive(def)) {
-          if (newValue !== (existing?.value ?? "")) {
+        if (!isSensitive(def)) {
+          if (newValue !== (existing?.value ?? defaultValue(def))) {
             await upsertMutation.mutateAsync({
               body: {
                 setting_key: def.key,
@@ -202,12 +224,8 @@ const ServerSettings = () => {
 
   const hasChanges = KNOWN_SETTINGS.some((def) => {
     const currentValue = values[def.key] ?? "";
-    if (def.type === "boolean") {
-      const savedValue = settingMap.get(def.key)?.value ?? "false";
-      return currentValue !== savedValue;
-    }
     if (!isSensitive(def)) {
-      return currentValue !== (settingMap.get(def.key)?.value ?? "");
+      return currentValue !== (settingMap.get(def.key)?.value ?? defaultValue(def));
     }
     return currentValue.length > 0 && currentValue !== MASKED_VALUE;
   });
@@ -232,6 +250,24 @@ const ServerSettings = () => {
                   </Label>
                 </div>
                 <HelperText className="ml-7">{def.description}</HelperText>
+              </>
+            ) : def.type === "select" ? (
+              <>
+                <Label htmlFor={def.key} className="text-base">
+                  {def.label}
+                </Label>
+                <Select
+                  id={def.key}
+                  value={values[def.key] ?? def.options[0].value}
+                  onChange={(e) => handleText(def.key, e.target.value)}
+                >
+                  {def.options.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </Select>
+                <HelperText>{def.description}</HelperText>
               </>
             ) : def.type === "textarea" ? (
               <>

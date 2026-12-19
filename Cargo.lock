@@ -2015,7 +2015,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "eddist-core",
  "sea-orm",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

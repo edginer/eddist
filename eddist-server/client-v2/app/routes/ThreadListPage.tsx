@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router";
 import useSWR from "swr";
 import { twMerge } from "tailwind-merge";
 import { type Board, fetchBoards } from "~/api-client/board";
-import { fetchClientConfig } from "~/api-client/client-config";
+import { DEFAULT_CLIENT_CONFIG, fetchClientConfig } from "~/api-client/client-config";
 import { fetchSharedNg, type SharedNgList } from "~/api-client/ng_id";
 import { fetchUnsafeThreadIds } from "~/api-client/safe_mode";
 import { fetchThreadList, type Thread } from "~/api-client/thread_list";
@@ -13,6 +13,7 @@ import { useContextMenu } from "~/hooks/useContextMenu";
 import { usePullToRefresh } from "~/hooks/usePullToRefresh";
 import { useSummarizeEnabled } from "~/hooks/useSummarizeEnabled";
 import { useSummarizerSupported } from "~/hooks/useSummarizer";
+import { authorIdSearchPath } from "~/utils/authorIdSearch";
 import { parseCookie } from "~/utils/cookie";
 import { getCanonicalUrl } from "~/utils/metadata";
 import { getSelectedTextInElement } from "~/utils/selection";
@@ -116,10 +117,7 @@ export const loader = async ({ params, request, context }: Route.LoaderArgs) => 
 
   const [threadList, clientConfig, unsafeThreadIds, sharedNg] = await Promise.all([
     fetchThreadList(params.boardKey, { baseUrl }),
-    fetchClientConfig({ baseUrl }).catch(() => ({
-      enable_user_registration: false,
-      enable_safe_mode: false,
-    })),
+    fetchClientConfig({ baseUrl }).catch(() => DEFAULT_CLIENT_CONFIG),
     safeMode
       ? fetchUnsafeThreadIds(params.boardKey, { baseUrl })
       : Promise.resolve(new Set<number>()),
@@ -134,6 +132,7 @@ export const loader = async ({ params, request, context }: Route.LoaderArgs) => 
     currentTime: Date.now(),
     safeMode: safeMode && enableSafeMode,
     enableSafeMode,
+    enableAuthorIdSearch: clientConfig.enable_author_id_search,
     unsafeThreadIds: Array.from(unsafeThreadIds),
     sharedNg,
     eddistData: {
@@ -147,6 +146,7 @@ export const loader = async ({ params, request, context }: Route.LoaderArgs) => 
     currentTime: number;
     safeMode: boolean;
     enableSafeMode: boolean;
+    enableAuthorIdSearch: boolean;
     unsafeThreadIds: number[];
     sharedNg: SharedNgList;
     eddistData: {
@@ -164,6 +164,7 @@ const ThreadListPage = ({
     currentTime,
     safeMode,
     enableSafeMode,
+    enableAuthorIdSearch,
     unsafeThreadIds,
     sharedNg,
     eddistData,
@@ -373,6 +374,14 @@ const ThreadListPage = ({
           <FaArrowLeft className="mx-2 mr-4 w-6 h-6" />
         </Link>
         <h1 className="text-2xl lg:text-4xl grow truncate">{boardName}</h1>
+        {enableAuthorIdSearch && params.boardKey && (
+          <Link
+            to={authorIdSearchPath(params.boardKey)}
+            className="shrink-0 px-2 py-2 text-sm text-blue-600 hover:underline dark:text-blue-400"
+          >
+            ID 検索
+          </Link>
+        )}
         <button
           type="button"
           onClick={handleRefresh}

@@ -1,7 +1,14 @@
 export interface ClientConfig {
   enable_user_registration: boolean;
   enable_safe_mode: boolean;
+  enable_author_id_search: boolean;
 }
+
+export const DEFAULT_CLIENT_CONFIG: ClientConfig = {
+  enable_user_registration: false,
+  enable_safe_mode: false,
+  enable_author_id_search: false,
+};
 
 interface AppMetadata {
   schema_version: number;
@@ -47,6 +54,7 @@ export const fetchClientConfig = async (options?: { baseUrl: string }): Promise<
   const data: ClientConfig = {
     enable_user_registration: metadata.enabled_features.includes("user_registration"),
     enable_safe_mode: metadata.enabled_features.includes("safe_mode"),
+    enable_author_id_search: metadata.enabled_features.includes("author_id_search"),
   };
   if (isSsr) {
     _clientConfigCache = { data, expiresAt: now + 60_000 };

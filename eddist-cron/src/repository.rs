@@ -2,10 +2,10 @@ use chrono::{NaiveDateTime, TimeZone, Utc};
 use eddist_core::domain::{client_info::ClientInfo, res::ResView};
 use eddist_entity::support::{board_id_by_key, thread_number_from_db, thread_number_to_db};
 use eddist_entity::{
-    archived_response, archived_thread, authed_token, board, board_info, response, thread,
-    user_authed_token,
+    archived_response, archived_thread, authed_token, board, board_info, daily_response_lookup,
+    response, server_settings, thread, user_authed_token,
 };
-use sea_orm::sea_query::{Expr, Func, LockType, Query};
+use sea_orm::sea_query::{Expr, Func, LockType, Order, Query};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, ExprTrait,
     QueryFilter, QueryOrder, QuerySelect, QueryTrait, TransactionTrait,
@@ -18,6 +18,32 @@ pub(crate) struct Repository(DatabaseConnection);
 impl Repository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self(db)
+    }
+
+    pub async fn get_server_setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(server_settings::Entity::find()
+            .select_only()
+            .column(server_settings::Column::Value)
+            .filter(server_settings::Column::SettingKey.eq(key))
+            .into_tuple()
+            .one(&self.0)
+            .await?)
+    }
+
+    pub async fn delete_response_lookup_before(
+        &self,
+        day: chrono::NaiveDate,
+        limit: u64,
+    ) -> anyhow::Result<u64> {
+        use daily_response_lookup::Column;
+
+        let delete = Query::delete()
+            .from_table(daily_response_lookup::Entity)
+            .and_where(Expr::col(Column::DayJst).lt(day))
+            .order_by(Column::DayJst, Order::Asc)
+            .limit(limit)
+            .to_owned();
+        Ok(self.0.execute(&delete).await?.rows_affected())
     }
 }
 

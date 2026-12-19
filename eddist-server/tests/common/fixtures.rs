@@ -199,3 +199,101 @@ pub fn decode_sjis(bytes: &[u8]) -> String {
     let (decoded, _, _) = SHIFT_JIS.decode(bytes);
     decoded.into_owned()
 }
+
+pub async fn create_test_idp(pool: &MySqlPool, idp_name: &str) -> Uuid {
+    let idp_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO idps (id, idp_name, idp_display_name, oidc_config_url, client_id, client_secret, enabled)
+         VALUES (?, ?, 'Test', 'https://idp.example/config', 'client', 'secret', TRUE)",
+    )
+    .bind(idp_id)
+    .bind(idp_name)
+    .execute(pool)
+    .await
+    .expect("Failed to create idp");
+    idp_id
+}
+
+pub async fn create_test_user(
+    pool: &MySqlPool,
+    idp_id: Uuid,
+    subject: &str,
+    enabled: bool,
+) -> Uuid {
+    let user_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO users VALUES (?, 'Test', ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))")
+        .bind(user_id)
+        .bind(enabled)
+        .execute(pool)
+        .await
+        .expect("Failed to create user");
+
+    sqlx::query(
+        "INSERT INTO user_idp_bindings VALUES (?, ?, ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
+    )
+    .bind(Uuid::now_v7())
+    .bind(user_id)
+    .bind(idp_id)
+    .bind(subject)
+    .execute(pool)
+    .await
+    .expect("Failed to bind user to idp");
+
+    user_id
+}
+
+pub struct TestResponse<'a> {
+    pub board_id: Uuid,
+    pub thread_id: Uuid,
+    pub authed_token_id: Uuid,
+    pub author_id: &'a str,
+    pub created_at: chrono::DateTime<Utc>,
+    pub is_abone: bool,
+    pub res_order: i32,
+}
+
+pub async fn insert_test_response(pool: &MySqlPool, res: &TestResponse<'_>) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO responses (id, author_name, mail, body, created_at, author_id, ip_addr,
+            authed_token_id, board_id, thread_id, is_abone, res_order, client_info)
+         VALUES (?, '', '', 'body', ?, ?, '192.0.2.10', ?, ?, ?, ?, ?, JSON_OBJECT())",
+    )
+    .bind(id)
+    .bind(res.created_at)
+    .bind(res.author_id)
+    .bind(res.authed_token_id)
+    .bind(res.board_id)
+    .bind(res.thread_id)
+    .bind(res.is_abone)
+    .bind(res.res_order)
+    .execute(pool)
+    .await
+    .expect("Failed to insert response");
+
+    id
+}
+
+/// Moves a thread and its responses to the archive tables the way eddist-cron does.
+pub async fn archive_test_thread(pool: &MySqlPool, thread_id: Uuid) {
+    for statement in [
+        "INSERT INTO archived_threads (id, board_id, thread_number, last_modified_at,
+            sage_last_modified_at, title, authed_token_id, metadent, response_count, no_pool,
+            active, archived)
+         SELECT id, board_id, thread_number, last_modified_at, sage_last_modified_at, title,
+            authed_token_id, metadent, response_count, no_pool, active, archived
+         FROM threads WHERE id = ?",
+        "INSERT INTO archived_responses (id, author_name, mail, body, created_at, author_id,
+            ip_addr, authed_token_id, board_id, thread_id, is_abone, res_order, client_info)
+         SELECT id, author_name, mail, body, created_at, author_id, ip_addr, authed_token_id,
+            board_id, thread_id, is_abone, res_order, client_info
+         FROM responses WHERE thread_id = ?",
+        "DELETE FROM threads WHERE id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(thread_id)
+            .execute(pool)
+            .await
+            .expect("Failed to archive thread");
+    }
+}

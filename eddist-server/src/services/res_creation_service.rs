@@ -167,11 +167,19 @@ impl<T: BbsRepository + Clone, P: PubRepository, E: CreationEventRepository>
         let event_repo = self.event_repo.clone();
         let settings = input.settings.clone();
         let moderation = self.ctx.moderation.clone();
+        let response_lookup = self.ctx.response_lookup.clone();
 
         self.ctx
             .background_tasks
             .spawn_detached("res_persistence", async move {
-                persist_response(&bbs_repo, &pub_repo, &cres).await;
+                if persist_response(&bbs_repo, &pub_repo, &cres).await {
+                    response_lookup.record(
+                        cres.id,
+                        cres.board_id,
+                        &cres.author_ch5id,
+                        cres.created_at,
+                    );
+                }
 
                 if is_res_pub_enabled() {
                     let moderation_result =
@@ -218,10 +226,11 @@ async fn persist_response<R: ResponseRepository, P: PubRepository>(
     repo: &R,
     publisher: &P,
     res: &CreatingRes,
-) {
+) -> bool {
     match repo.create_response(res.clone()).await {
         Ok(()) => {
             counter!("response_persistence", "result" => "db_success").increment(1);
+            true
         }
         Err(e) => {
             counter!("response_persistence", "result" => "db_failure").increment(1);
@@ -248,6 +257,7 @@ async fn persist_response<R: ResponseRepository, P: PubRepository>(
                     );
                 }
             }
+            false
         }
     }
 }
