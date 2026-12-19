@@ -227,6 +227,23 @@ async fn test_author_id_search_authentication_limits_and_live_and_archived_resul
         serde_json::json!(["user_registration"])
     );
 
+    // Nothing is indexed while the search is off.
+    let indexed = async || -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM daily_response_lookup WHERE board_id = ?")
+            .bind(board_id)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap()
+    };
+    let before = indexed().await;
+    ctx.app
+        .state
+        .ctx
+        .response_lookup
+        .record(Uuid::now_v7(), board_id, "AbC.123/x", Utc::now());
+    ctx.app.flush_response_lookup().await.unwrap();
+    assert_eq!(indexed().await, before);
+
     // Nobody can log in while IdP linking is off, so registered_only closes the search.
     ctx.set_server_setting(KEY_AUTHOR_ID_SEARCH_MODE, "registered_only")
         .await;
@@ -873,7 +890,11 @@ async fn test_get_thread() {
 /// Test 3: POST create thread via HTTP
 #[tokio::test]
 async fn test_create_thread() {
-    let ctx = TestContext::new().await;
+    let ctx = TestContext::with_server_settings(&[(
+        eddist_core::server_settings::KEY_AUTHOR_ID_SEARCH_MODE,
+        "everyone",
+    )])
+    .await;
 
     // Setup: Create board and authed token
     let board_id = create_test_board(&ctx.pool, "test3", "テスト板3").await;

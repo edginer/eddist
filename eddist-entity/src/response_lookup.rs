@@ -5,8 +5,11 @@ use std::{
 };
 
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use eddist_core::server_settings::{
+    AuthorIdSearchMode, KEY_AUTHOR_ID_SEARCH_MODE, KEY_ENABLE_IDP_LINKING,
+};
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbErr,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QuerySelect,
     entity::prelude::Uuid,
     sea_query::{OnConflict, Query},
 };
@@ -14,6 +17,7 @@ use sea_orm::{
 use crate::{
     daily_response_lookup::{Column, Entity},
     db_time::truncate_to_millis,
+    server_settings,
 };
 
 const BATCH_SIZE: usize = 1000;
@@ -60,8 +64,21 @@ impl ResponseLookupBuffer {
         });
     }
 
+    /// Writes buffered entries, or drops them while the search is off so nothing is indexed.
     pub async fn flush(&self) -> Result<(), DbErr> {
         let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+        if pending.is_empty() {
+            return Ok(());
+        }
+
+        match self.search_enabled().await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error) => {
+                self.pending.lock().unwrap().extend(pending);
+                return Err(error);
+            }
+        }
 
         for (index, batch) in pending.chunks(BATCH_SIZE).enumerate() {
             let mut insert = Query::insert()
@@ -106,6 +123,33 @@ impl ResponseLookupBuffer {
         }
 
         Ok(())
+    }
+
+    async fn search_enabled(&self) -> Result<bool, DbErr> {
+        let settings = server_settings::Entity::find()
+            .select_only()
+            .columns([
+                server_settings::Column::SettingKey,
+                server_settings::Column::Value,
+            ])
+            .filter(
+                server_settings::Column::SettingKey
+                    .is_in([KEY_AUTHOR_ID_SEARCH_MODE, KEY_ENABLE_IDP_LINKING]),
+            )
+            .into_tuple::<(String, String)>()
+            .all(&self.db)
+            .await?;
+        let value = |key: &str| {
+            settings
+                .iter()
+                .find(|(setting_key, _)| setting_key == key)
+                .map(|(_, value)| value.as_str())
+        };
+
+        Ok(AuthorIdSearchMode::resolve(
+            value(KEY_AUTHOR_ID_SEARCH_MODE),
+            value(KEY_ENABLE_IDP_LINKING) == Some("true"),
+        ) != AuthorIdSearchMode::Off)
     }
 
     /// Flushes periodically until `shutdown` resolves; callers still flush once more on exit.

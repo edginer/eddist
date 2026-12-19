@@ -87,7 +87,7 @@ const KNOWN_SETTINGS: SettingDefinition[] = [
     key: "bbs.author_id_search_mode",
     label: "Author ID Search",
     description:
-      "Who can search posts by author ID. Registered users only is treated as off while IdP linking is disabled. Everyone (API only) keeps the search out of the web client. Server settings refresh every 5 minutes.",
+      "Who can search posts by author ID. Posts are not indexed while off, so turning it on covers only later posts. Registered users only is treated as off while IdP linking is disabled. Everyone (API only) keeps the search out of the web client. Server settings refresh every 5 minutes.",
     type: "select",
     options: [
       { value: "off", label: "Off" },

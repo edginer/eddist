@@ -89,7 +89,7 @@ impl ServerSettingKey {
                 "Enable safe mode thread filtering — hides threads with unsafe content from clients that support it (true/false)"
             }
             Self::AuthorIdSearchMode => {
-                "Who can search posts by author ID: off (default), registered_only (treated as off while IdP linking is disabled), everyone, or everyone_hidden (everyone, but only through the API; web clients hide it)"
+                "Who can search posts by author ID: off (default; posts are not indexed while off, so turning it on covers only later posts), registered_only (treated as off while IdP linking is disabled), everyone, or everyone_hidden (everyone, but only through the API; web clients hide it)"
             }
             Self::AuthorIdSearchDays => {
                 "JST days searchable by author ID, including today (default: 1, clamped to 1-31); eddist-cron cleanup-response-lookup deletes older index rows"
