@@ -941,7 +941,11 @@ async fn test_create_thread() {
 /// Test 4: POST create response via HTTP
 #[tokio::test]
 async fn test_create_response() {
-    let ctx = TestContext::new().await;
+    let ctx = TestContext::with_server_settings(&[(
+        eddist_core::server_settings::KEY_AUTHOR_ID_SEARCH_MODE,
+        "everyone",
+    )])
+    .await;
 
     // Setup: Create board, thread, and token
     let board_id = create_test_board(&ctx.pool, "test4", "テスト板4").await;
