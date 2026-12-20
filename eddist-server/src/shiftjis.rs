@@ -1,14 +1,65 @@
 use std::collections::HashMap;
 
 use axum::{
-    http::{HeaderName, HeaderValue},
+    http::{HeaderMap, HeaderName, HeaderValue},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::{CookieJar, cookie::Cookie};
 use eddist_core::domain::sjis_str::SJisStr;
 use hyper::StatusCode;
 
-pub fn shift_jis_url_encodeded_body_to_vec(data: &str) -> Result<HashMap<&str, String>, ()> {
+/// Character encoding of an `application/x-www-form-urlencoded` request body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormCharset {
+    ShiftJis,
+    Utf8,
+}
+
+impl FormCharset {
+    /// UTF-8 only when the client says so with `charset=` in `Content-Type`;
+    /// anything else stays Shift_JIS, since dedicated browsers send no charset.
+    pub fn from_headers(headers: &HeaderMap) -> Self {
+        let Some(content_type) = headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return Self::ShiftJis;
+        };
+
+        let is_utf8 = content_type
+            .split(';')
+            .skip(1)
+            .filter_map(|param| param.split_once('='))
+            .filter(|(key, _)| key.trim().eq_ignore_ascii_case("charset"))
+            .any(|(_, value)| {
+                encoding_rs::Encoding::for_label(value.trim().trim_matches('"').as_bytes())
+                    == Some(encoding_rs::UTF_8)
+            });
+
+        if is_utf8 { Self::Utf8 } else { Self::ShiftJis }
+    }
+
+    fn decode(self, bytes: &[u8]) -> Result<String, ()> {
+        match self {
+            Self::ShiftJis => Ok(encoding_rs::SHIFT_JIS.decode(bytes).0.into_owned()),
+            Self::Utf8 => {
+                let text = encoding_rs::UTF_8
+                    .decode_without_bom_handling_and_without_replacement(bytes)
+                    .ok_or(())?;
+                // Posts are stored and served as Shift_JIS, so give UTF-8 input the same
+                // text a Shift_JIS client would send: unmappable characters become
+                // numeric character references (`&#N;`) and length checks see them.
+                let sjis = encoding_rs::SHIFT_JIS.encode(&text).0;
+                Ok(encoding_rs::SHIFT_JIS.decode(&sjis).0.into_owned())
+            }
+        }
+    }
+}
+
+pub fn decode_url_encoded_form(
+    data: &str,
+    charset: FormCharset,
+) -> Result<HashMap<&str, String>, ()> {
     fn ascii_hex_digit_to_byte(value: u8) -> Result<u8, ()> {
         if value.is_ascii_hexdigit() {
             if value.is_ascii_digit() {
@@ -57,8 +108,7 @@ pub fn shift_jis_url_encodeded_body_to_vec(data: &str) -> Result<HashMap<&str, S
                 }
                 i += 1;
             }
-            let result = encoding_rs::SHIFT_JIS.decode(&result).0.to_string();
-            Ok((key, result))
+            Ok((key, charset.decode(&result)?))
         })
         .collect::<Result<HashMap<_, _>, ()>>()
 }
@@ -205,5 +255,92 @@ impl SJisResponseBuilder {
         *resp.status_mut() = self.status_code;
 
         SJisResponse(resp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers_with_content_type(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_str(value).unwrap(),
+        );
+        headers
+    }
+
+    #[test]
+    fn charset_defaults_to_shift_jis() {
+        assert_eq!(
+            FormCharset::from_headers(&HeaderMap::new()),
+            FormCharset::ShiftJis
+        );
+        assert_eq!(
+            FormCharset::from_headers(&headers_with_content_type(
+                "application/x-www-form-urlencoded"
+            )),
+            FormCharset::ShiftJis
+        );
+        assert_eq!(
+            FormCharset::from_headers(&headers_with_content_type(
+                "application/x-www-form-urlencoded; charset=Shift_JIS"
+            )),
+            FormCharset::ShiftJis
+        );
+    }
+
+    #[test]
+    fn charset_detects_utf8_label() {
+        for value in [
+            "application/x-www-form-urlencoded; charset=UTF-8",
+            "application/x-www-form-urlencoded;charset=utf8",
+            "application/x-www-form-urlencoded; Charset=\"utf-8\"",
+        ] {
+            assert_eq!(
+                FormCharset::from_headers(&headers_with_content_type(value)),
+                FormCharset::Utf8,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_shift_jis_form() {
+        // "書き込む" in Shift_JIS
+        let form = decode_url_encoded_form(
+            "submit=%8F%91%82%AB%8D%9E%82%DE&bbs=news",
+            FormCharset::ShiftJis,
+        )
+        .unwrap();
+        assert_eq!(form["submit"], "書き込む");
+        assert_eq!(form["bbs"], "news");
+    }
+
+    #[test]
+    fn decodes_utf8_form() {
+        // "書き込む" and "a b" in UTF-8
+        let form = decode_url_encoded_form(
+            "submit=%E6%9B%B8%E3%81%8D%E8%BE%BC%E3%82%80&FROM=a+b",
+            FormCharset::Utf8,
+        )
+        .unwrap();
+        assert_eq!(form["submit"], "書き込む");
+        assert_eq!(form["FROM"], "a b");
+    }
+
+    #[test]
+    fn utf8_unmappable_chars_become_numeric_refs() {
+        // "あ😀" in UTF-8
+        let form =
+            decode_url_encoded_form("MESSAGE=%E3%81%82%F0%9F%98%80", FormCharset::Utf8).unwrap();
+        assert_eq!(form["MESSAGE"], "あ&#128512;");
+    }
+
+    #[test]
+    fn rejects_invalid_utf8() {
+        // Shift_JIS bytes sent as UTF-8
+        assert!(decode_url_encoded_form("submit=%8F%91%82%AB", FormCharset::Utf8).is_err());
     }
 }
