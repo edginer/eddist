@@ -17,7 +17,7 @@ use crate::{
         res_creation_service::{ResCreationServiceInput, ResCreationServiceOutput},
         thread_creation_service::{ThreadCreationServiceInput, ThreadCreationServiceOutput},
     },
-    shiftjis::{SJisResponseBuilder, SjisContentType, shift_jis_url_encodeded_body_to_vec},
+    shiftjis::{FormCharset, SJisResponseBuilder, SjisContentType, decode_url_encoded_form},
     utils::{get_asn_num, get_origin_ip, get_tinker, get_ua},
 };
 
@@ -27,7 +27,7 @@ pub async fn post_bbs_cgi(
     State(state): State<AppState>,
     body: String,
 ) -> Response {
-    let Ok(form) = shift_jis_url_encodeded_body_to_vec(&body) else {
+    let Ok(form) = decode_url_encoded_form(&body, FormCharset::from_headers(&headers)) else {
         return BbsCgiError::from(InvalidParamType::Body).into_response();
     };
     let is_thread = {
