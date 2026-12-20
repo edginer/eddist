@@ -21,6 +21,10 @@ pub enum ServiceError {
 
     #[error("{0}")]
     ConfigError(String),
+
+    /// An external service the operation depends on failed; the message is shown to the admin.
+    #[error("{0}")]
+    Upstream(String),
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -36,6 +40,9 @@ pub enum ApiError {
 
     #[error("Forbidden: {0}")]
     Forbidden(String),
+
+    #[error("Bad gateway: {0}")]
+    BadGateway(String),
 
     #[error(transparent)]
     Internal(anyhow::Error),
@@ -70,6 +77,10 @@ impl From<anyhow::Error> for ApiError {
             Some(ServiceError::NotFound(msg)) => ApiError::NotFound(msg.clone()),
             Some(ServiceError::Forbidden(msg)) => ApiError::Forbidden(msg.clone()),
             Some(ServiceError::BadRequest(msg)) => ApiError::BadRequest(msg.clone()),
+            Some(ServiceError::Upstream(msg)) => {
+                tracing::error!("Upstream error: {e:?}");
+                ApiError::BadGateway(msg.clone())
+            }
             Some(ServiceError::ConfigError(_)) => {
                 tracing::error!("Configuration error: {e:?}");
                 ApiError::Internal(e)
@@ -86,6 +97,7 @@ impl IntoResponse for ApiError {
             ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             ApiError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
             ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
+            ApiError::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg.clone()),
             ApiError::Internal(err) => {
                 tracing::error!("Internal error: {err:?}");
                 (

@@ -12,6 +12,13 @@ pub const KEY_AI_LLM_MODERATION_UNSAFE_THREADS: &str = "ai.llm_moderation_unsafe
 pub const KEY_AI_LLM_MODERATION_MODEL: &str = "ai.llm_moderation_model";
 pub const KEY_AI_LLM_MODERATION_INSTRUCTIONS: &str = "ai.llm_moderation_instructions";
 pub const KEY_AI_LLM_MODERATION_INTERVAL_SECONDS: &str = "ai.llm_moderation_interval_seconds";
+pub const KEY_CDN_CLOUDFLARE_PURGE_ENABLED: &str = "cdn.cloudflare_purge_enabled";
+pub const KEY_CDN_CLOUDFLARE_API_TOKEN: &str = "cdn.cloudflare_api_token";
+pub const KEY_CDN_CLOUDFLARE_ZONE_ID: &str = "cdn.cloudflare_zone_id";
+pub const KEY_CDN_CLOUDFLARE_PURGE_BASE_URLS: &str = "cdn.cloudflare_purge_base_urls";
+
+/// Settings stored encrypted with TINKER_SECRET and masked when listed.
+pub const SECRET_KEYS: &[&str] = &[KEY_AI_OPENAI_API_KEY, KEY_CDN_CLOUDFLARE_API_TOKEN];
 
 pub enum ServerSettingKey {
     CloseNewAuthentication,
@@ -28,6 +35,10 @@ pub enum ServerSettingKey {
     AiLlmModerationModel,
     AiLlmModerationInstructions,
     AiLlmModerationIntervalSeconds,
+    CdnCloudflarePurgeEnabled,
+    CdnCloudflareApiToken,
+    CdnCloudflareZoneId,
+    CdnCloudflarePurgeBaseUrls,
 }
 
 impl ServerSettingKey {
@@ -47,6 +58,10 @@ impl ServerSettingKey {
             Self::AiLlmModerationModel => KEY_AI_LLM_MODERATION_MODEL,
             Self::AiLlmModerationInstructions => KEY_AI_LLM_MODERATION_INSTRUCTIONS,
             Self::AiLlmModerationIntervalSeconds => KEY_AI_LLM_MODERATION_INTERVAL_SECONDS,
+            Self::CdnCloudflarePurgeEnabled => KEY_CDN_CLOUDFLARE_PURGE_ENABLED,
+            Self::CdnCloudflareApiToken => KEY_CDN_CLOUDFLARE_API_TOKEN,
+            Self::CdnCloudflareZoneId => KEY_CDN_CLOUDFLARE_ZONE_ID,
+            Self::CdnCloudflarePurgeBaseUrls => KEY_CDN_CLOUDFLARE_PURGE_BASE_URLS,
         }
     }
 
@@ -65,6 +80,10 @@ impl ServerSettingKey {
         ServerSettingKey::AiLlmModerationModel,
         ServerSettingKey::AiLlmModerationInstructions,
         ServerSettingKey::AiLlmModerationIntervalSeconds,
+        ServerSettingKey::CdnCloudflarePurgeEnabled,
+        ServerSettingKey::CdnCloudflareApiToken,
+        ServerSettingKey::CdnCloudflareZoneId,
+        ServerSettingKey::CdnCloudflarePurgeBaseUrls,
     ];
 
     pub const fn description(&self) -> &'static str {
@@ -106,6 +125,16 @@ impl ServerSettingKey {
             }
             Self::AiLlmModerationIntervalSeconds => {
                 "Seconds of new threads batched into one LLM moderation request (default: 120, clamped to 10-3600)"
+            }
+            Self::CdnCloudflarePurgeEnabled => {
+                "Purge archived dat URLs from the Cloudflare cache when eddist-admin deletes or edits them, and let Cloudflare cache /kako/ dat and the dat-to-kako redirect for 7 days (true/false)"
+            }
+            Self::CdnCloudflareApiToken => {
+                "Cloudflare API token with the Zone > Cache Purge permission (encrypted with TINKER_SECRET)"
+            }
+            Self::CdnCloudflareZoneId => "Cloudflare zone ID the BBS is served from",
+            Self::CdnCloudflarePurgeBaseUrls => {
+                "Comma-separated public origins whose URLs are purged, e.g. https://bbs.example.com,https://alt.example.com"
             }
         }
     }

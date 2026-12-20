@@ -50,6 +50,8 @@ impl AppServiceContainer {
                 content.thread.clone(),
                 content.response.clone(),
                 content.archive.clone(),
+                content.cdn_cache.clone(),
+                admin.server_settings.clone(),
             )),
             moderation: Arc::new(ModerationServiceImpl::new(
                 moderation.ng_word.clone(),

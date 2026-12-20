@@ -6,8 +6,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
-use eddist_core::domain::{board::validate_board_key, sjis_str::SJisStr};
-use http::{HeaderMap, StatusCode};
+use eddist_core::{
+    cdn_cache::{
+        ARCHIVE_PURGEABLE_S_MAXAGE, ARCHIVE_REDIRECT_DEFAULT_S_MAXAGE, KAKO_DEFAULT_S_MAXAGE,
+        kako_dat_path,
+    },
+    domain::{board::validate_board_key, sjis_str::SJisStr},
+};
+use http::{HeaderMap, StatusCode, Uri};
 
 use crate::{
     AppState,
@@ -16,6 +22,7 @@ use crate::{
         kako_thread_retrieval_service::{
             KakoThreadRetrievalError, KakoThreadRetrievalServiceInput,
         },
+        server_settings_cache::ServerSettingKey,
         thread_retrieval_service::{DatContent, DatRetrievalError, ThreadRetrievalServiceInput},
     },
     shiftjis::{SJisResponseBuilder, SjisContentType},
@@ -116,27 +123,59 @@ fn parse_range_start(range: &str) -> Option<Result<usize, ()>> {
     Some(start.split('-').next()?.parse::<usize>().map_err(|_| ()))
 }
 
+/// Edge TTLs for archived-thread responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArchiveCacheTtl {
+    kako: u32,
+    redirect: u32,
+}
+
+impl ArchiveCacheTtl {
+    /// Long only while eddist-admin purges archived URLs from Cloudflare, and only
+    /// for requests without a query string: a purge covers the bare URL alone.
+    fn resolve(state: &AppState, uri: &Uri) -> Self {
+        let purge_enabled = state
+            .ctx
+            .server_settings
+            .snapshot()
+            .is_enabled(ServerSettingKey::CdnCloudflarePurgeEnabled);
+        Self::new(purge_enabled && uri.query().is_none())
+    }
+
+    fn new(purgeable: bool) -> Self {
+        if purgeable {
+            Self {
+                kako: ARCHIVE_PURGEABLE_S_MAXAGE,
+                redirect: ARCHIVE_PURGEABLE_S_MAXAGE,
+            }
+        } else {
+            Self {
+                kako: KAKO_DEFAULT_S_MAXAGE,
+                redirect: ARCHIVE_REDIRECT_DEFAULT_S_MAXAGE,
+            }
+        }
+    }
+}
+
 fn dat_retrieval_error_response(
     error: &DatRetrievalError,
     board_key: &str,
     thread_number: &str,
     now: i64,
+    ttl: ArchiveCacheTtl,
 ) -> Response {
     match error {
         DatRetrievalError::ThreadNotFound
             if thread_number.parse::<i64>().unwrap_or(i64::MAX) <= now =>
         {
             Response::builder()
-                .header("Cache-Control", "s-maxage=86400, max-age=86400")
-                .status(StatusCode::FOUND)
+                // Browsers keep a day: a Cloudflare purge cannot reach them.
                 .header(
-                    "Location",
-                    format!(
-                        "/{board_key}/kako/{}/{}/{thread_number}.dat",
-                        &thread_number[0..4],
-                        &thread_number[0..5],
-                    ),
+                    "Cache-Control",
+                    format!("s-maxage={}, max-age=86400", ttl.redirect),
                 )
+                .status(StatusCode::FOUND)
+                .header("Location", kako_dat_path(board_key, thread_number))
                 .body(Body::empty())
                 .unwrap()
         }
@@ -233,6 +272,7 @@ fn dat_body_response(range: DatRange, dat: DatContent, etag: String) -> Response
 
 pub async fn get_dat_txt(
     State(state): State<AppState>,
+    uri: Uri,
     headers: HeaderMap,
     Path((board_key, thread_id_with_dat)): Path<(String, String)>,
 ) -> Response {
@@ -256,6 +296,7 @@ pub async fn get_dat_txt(
                 &path.board_key,
                 &path.thread_number_str,
                 Utc::now().timestamp(),
+                ArchiveCacheTtl::resolve(&state, &uri),
             );
         }
     };
@@ -278,15 +319,16 @@ fn kako_dat_response(
     thread_number: &str,
     if_none_match: Option<&str>,
     raw: Vec<u8>,
+    ttl: ArchiveCacheTtl,
 ) -> Response {
     let etag = dat_etag(board_key, thread_number, raw.len());
     if matches_current_etag(if_none_match, &etag) {
-        return not_modified_response(etag, "s-maxage=3600");
+        return not_modified_response(etag, &format!("s-maxage={}", ttl.kako));
     }
 
     SJisResponseBuilder::new(kako_dat_to_sjis(raw))
         .content_type(SjisContentType::TextPlain)
-        .server_ttl(3600)
+        .server_ttl(ttl.kako as usize)
         .with_etag(Some(etag))
         .build()
         .into_response()
@@ -294,8 +336,9 @@ fn kako_dat_response(
 
 pub async fn get_kako_dat_txt(
     State(state): State<AppState>,
+    uri: Uri,
     headers: HeaderMap,
-    Path((board_key, _, _, thread_id_with_dat)): Path<(String, String, String, String)>,
+    Path((board_key, th4, th5, thread_id_with_dat)): Path<(String, String, String, String)>,
 ) -> Response {
     if validate_board_key(&board_key).is_err() {
         return Response::builder().status(404).body(Body::empty()).unwrap();
@@ -303,6 +346,12 @@ pub async fn get_kako_dat_txt(
     let Some(thread_number) = parse_dat_file_name(&thread_id_with_dat) else {
         return Response::builder().status(404).body(Body::empty()).unwrap();
     };
+    // Only the canonical URL is served, so a purge of it removes every cached copy.
+    if thread_number.get(0..4) != Some(th4.as_str())
+        || thread_number.get(0..5) != Some(th5.as_str())
+    {
+        return Response::builder().status(404).body(Body::empty()).unwrap();
+    }
 
     let svc = state.get_container().kako_thread_retrieval();
 
@@ -324,7 +373,13 @@ pub async fn get_kako_dat_txt(
 
     let if_none_match = headers.get("If-None-Match").and_then(|v| v.to_str().ok());
 
-    kako_dat_response(&board_key, thread_number, if_none_match, result)
+    kako_dat_response(
+        &board_key,
+        thread_number,
+        if_none_match,
+        result,
+        ArchiveCacheTtl::resolve(&state, &uri),
+    )
 }
 
 #[cfg(test)]
@@ -357,6 +412,7 @@ mod tests {
                 "bbs",
                 "1234567890",
                 1234567891,
+                ArchiveCacheTtl::new(false),
             );
             assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
             assert!(!response.headers().contains_key("Location"));
@@ -366,14 +422,23 @@ mod tests {
     #[test]
     fn missing_threads_keep_archive_redirect_and_future_not_found() {
         let error = DatRetrievalError::ThreadNotFound;
-        let response = dat_retrieval_error_response(&error, "bbs", "1234567890", 1234567891);
-        assert_eq!(response.status(), StatusCode::FOUND);
-        assert_eq!(
-            response.headers()["Location"],
-            "/bbs/kako/1234/12345/1234567890.dat"
-        );
-        let response = dat_retrieval_error_response(&error, "bbs", "1234567890", 1234567889);
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        for (purgeable, cache_control) in [
+            (false, "s-maxage=86400, max-age=86400"),
+            (true, "s-maxage=604800, max-age=86400"),
+        ] {
+            let ttl = ArchiveCacheTtl::new(purgeable);
+            let response =
+                dat_retrieval_error_response(&error, "bbs", "1234567890", 1234567891, ttl);
+            assert_eq!(response.status(), StatusCode::FOUND);
+            assert_eq!(
+                response.headers()["Location"],
+                "/bbs/kako/1234/12345/1234567890.dat"
+            );
+            assert_eq!(response.headers()["Cache-Control"], cache_control);
+            let response =
+                dat_retrieval_error_response(&error, "bbs", "1234567890", 1234567889, ttl);
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
     }
 
     #[test]
@@ -383,6 +448,7 @@ mod tests {
             "bbs",
             "1234567890",
             1234567891,
+            ArchiveCacheTtl::new(false),
         );
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
@@ -609,7 +675,11 @@ mod tests {
         let text = "名前<>メール<>日時<>本文<>題名\n";
         let sjis_bytes = SJisStr::from(text).get_inner();
 
-        for raw in [text.as_bytes().to_vec(), sjis_bytes.clone()] {
+        for (raw, purgeable, cache_control) in [
+            (text.as_bytes().to_vec(), false, "s-maxage=3600"),
+            (sjis_bytes.clone(), false, "s-maxage=3600"),
+            (sjis_bytes.clone(), true, "s-maxage=604800"),
+        ] {
             // Archived ETags continue to describe the stored bytes before conversion.
             let etag = dat_etag("bbs", "1234567890", raw.len());
             for (request_tag, expected_status) in [
@@ -618,10 +688,16 @@ mod tests {
                 (Some("*"), StatusCode::NOT_MODIFIED),
                 (Some(r#"W/"other-1234567890-1""#), StatusCode::OK),
             ] {
-                let response = kako_dat_response("bbs", "1234567890", request_tag, raw.clone());
+                let response = kako_dat_response(
+                    "bbs",
+                    "1234567890",
+                    request_tag,
+                    raw.clone(),
+                    ArchiveCacheTtl::new(purgeable),
+                );
                 assert_eq!(response.status(), expected_status);
                 assert_eq!(response.headers()["ETag"], etag);
-                assert_eq!(response.headers()["Cache-Control"], "s-maxage=3600");
+                assert_eq!(response.headers()["Cache-Control"], cache_control);
                 assert!(!response.headers().contains_key("If-None-Match"));
                 let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
