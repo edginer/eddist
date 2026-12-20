@@ -1,5 +1,7 @@
 use crate::entity::server_settings;
-use eddist_core::{server_settings::KEY_AI_OPENAI_API_KEY, symmetric};
+use std::collections::HashMap;
+
+use eddist_core::{server_settings::SECRET_KEYS, symmetric};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
@@ -22,6 +24,8 @@ fn upsert_on_conflict() -> OnConflict {
 pub trait ServerSettingsRepository: Send + Sync {
     async fn get_all(&self) -> anyhow::Result<Vec<ServerSetting>>;
     async fn upsert(&self, input: UpsertServerSettingInput) -> anyhow::Result<ServerSetting>;
+    /// Stored values of `keys`, secrets decrypted. Missing keys are absent.
+    async fn get_values(&self, keys: &[&str]) -> anyhow::Result<HashMap<String, String>>;
 }
 
 #[derive(Clone)]
@@ -33,8 +37,12 @@ impl ServerSettingsRepositoryImpl {
     }
 }
 
+fn is_secret(key: &str) -> bool {
+    SECRET_KEYS.contains(&key)
+}
+
 fn mask_secret(mut setting: ServerSetting) -> ServerSetting {
-    if setting.setting_key == KEY_AI_OPENAI_API_KEY && !setting.value.is_empty() {
+    if is_secret(&setting.setting_key) && !setting.value.is_empty() {
         setting.value = "***".to_string();
     }
     setting
@@ -68,7 +76,7 @@ impl ServerSettingsRepository for ServerSettingsRepositoryImpl {
         let id = Uuid::now_v7();
         let now = crate::entity::db_time::now();
 
-        let should_encrypt = input.setting_key == KEY_AI_OPENAI_API_KEY;
+        let should_encrypt = is_secret(&input.setting_key);
         let value = if should_encrypt {
             symmetric::encrypt(&input.value)
         } else {
@@ -95,6 +103,23 @@ impl ServerSettingsRepository for ServerSettingsRepositoryImpl {
             .ok_or_else(|| anyhow::anyhow!("Server setting disappeared after upsert"))
             .map(into_domain)
             .map(mask_secret)
+    }
+
+    async fn get_values(&self, keys: &[&str]) -> anyhow::Result<HashMap<String, String>> {
+        server_settings::Entity::find()
+            .filter(server_settings::Column::SettingKey.is_in(keys.iter().copied()))
+            .all(&self.0)
+            .await?
+            .into_iter()
+            .map(|model| {
+                let value = if is_secret(&model.setting_key) && !model.value.is_empty() {
+                    symmetric::decrypt(&model.value)?
+                } else {
+                    model.value
+                };
+                Ok((model.setting_key, value))
+            })
+            .collect::<anyhow::Result<HashMap<_, _>>>()
     }
 }
 

@@ -26,7 +26,8 @@ use repository::{
     admin_thread_repository::AdminThreadRepositoryImpl,
     admin_user_repository::AdminUserRepositoryImpl,
     authed_token_repository::AuthedTokenRepositoryImpl, cap_repository::CapRepositoryImpl,
-    captcha_config_repository::CaptchaConfigRepositoryImpl, idp_repository::IdpAdminRepositoryImpl,
+    captcha_config_repository::CaptchaConfigRepositoryImpl,
+    cdn_cache_repository::CloudflareCacheRepository, idp_repository::IdpAdminRepositoryImpl,
     ngword_repository::NgWordRepositoryImpl, notice_repository::NoticeRepositoryImpl,
     server_settings_repository::ServerSettingsRepositoryImpl,
     terms_repository::TermsRepositoryImpl,
@@ -61,6 +62,7 @@ mod repository {
     pub mod authed_token_repository;
     pub mod cap_repository;
     pub mod captcha_config_repository;
+    pub mod cdn_cache_repository;
     pub mod idp_repository;
     pub mod ngword_repository;
     pub mod notice_repository;
@@ -77,10 +79,10 @@ use repository::{
     admin_response_repository::AdminResponseRepository,
     admin_thread_repository::AdminThreadRepository, admin_user_repository::AdminUserRepository,
     authed_token_repository::AuthedTokenRepository, cap_repository::CapRepository,
-    captcha_config_repository::CaptchaConfigRepository, idp_repository::IdpAdminRepository,
-    ngword_repository::NgWordRepository, notice_repository::NoticeRepository,
-    server_settings_repository::ServerSettingsRepository, terms_repository::TermsRepository,
-    user_restriction_repository::UserRestrictionRepository,
+    captcha_config_repository::CaptchaConfigRepository, cdn_cache_repository::CdnCacheRepository,
+    idp_repository::IdpAdminRepository, ngword_repository::NgWordRepository,
+    notice_repository::NoticeRepository, server_settings_repository::ServerSettingsRepository,
+    terms_repository::TermsRepository, user_restriction_repository::UserRestrictionRepository,
 };
 use utoipa::OpenApi;
 
@@ -141,6 +143,7 @@ pub(crate) struct ContentRepos {
     pub thread: Arc<dyn AdminThreadRepository>,
     pub response: Arc<dyn AdminResponseRepository>,
     pub archive: Arc<dyn AdminArchiveRepository>,
+    pub cdn_cache: Arc<dyn CdnCacheRepository>,
 }
 
 /// Repositories for moderation (NG words, caps, user restrictions, authed tokens).
@@ -255,6 +258,7 @@ async fn main() {
             thread: Arc::new(AdminThreadRepositoryImpl::new(orm_db.clone())),
             response: Arc::new(AdminResponseRepositoryImpl::new(orm_db.clone())),
             archive: Arc::new(AdminArchiveRepositoryImpl::new(s3_client, s3_bucket_name)),
+            cdn_cache: Arc::new(CloudflareCacheRepository::new()),
         },
         ModerationRepos {
             ng_word: Arc::new(NgWordRepositoryImpl::new(orm_db.clone())),
