@@ -1,4 +1,5 @@
 //! Repository behavior and transaction regression tests against disposable MySQL.
+#![cfg(not(feature = "backend-postgres"))]
 use chrono::{NaiveDate, NaiveDateTime, Timelike};
 use eddist::repositories::{
     bbs_repository::{AuthedTokenRepository, BoardRepository},

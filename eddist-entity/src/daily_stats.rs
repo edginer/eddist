@@ -9,7 +9,7 @@ pub struct Model {
     pub board_key: String,
     pub total_responses: i64,
     pub new_threads: i64,
-    pub created_at: DateTime,
+    pub created_at: DateTimeUtc,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

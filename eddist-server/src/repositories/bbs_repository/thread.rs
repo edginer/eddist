@@ -1,14 +1,17 @@
+#[cfg(not(feature = "backend-postgres"))]
 use chrono::{NaiveDateTime, TimeZone, Utc};
-use eddist_core::domain::{
-    client_info::ClientInfo,
-    ip_addr::{IpAddr, ReducedIpAddr},
-};
+use eddist_core::domain::client_info::ClientInfo;
+#[cfg(not(feature = "backend-postgres"))]
+use eddist_core::domain::ip_addr::{IpAddr, ReducedIpAddr};
+#[cfg(not(feature = "backend-postgres"))]
 use sqlx::{query, query_as, types::Json};
 use uuid::Uuid;
 
 use crate::domain::{authed_token::AuthedToken, thread::Thread};
 
-use super::{BbsRepositoryImpl, CreatingThread};
+#[cfg(not(feature = "backend-postgres"))]
+use super::BbsRepositoryImpl;
+use super::CreatingThread;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ThreadStatus {
@@ -55,6 +58,7 @@ impl From<sqlx::Error> for CreateThreadError {
     }
 }
 
+#[cfg(not(feature = "backend-postgres"))]
 #[async_trait::async_trait]
 impl ThreadRepository for BbsRepositoryImpl {
     async fn get_threads(
@@ -380,6 +384,7 @@ impl ThreadRepository for BbsRepositoryImpl {
     }
 }
 
+#[cfg(not(feature = "backend-postgres"))]
 #[derive(Debug)]
 struct SelectionThread {
     id: Uuid,
@@ -397,6 +402,7 @@ struct SelectionThread {
     archive_converted: bool,
 }
 
+#[cfg(not(feature = "backend-postgres"))]
 impl SelectionThread {
     fn into_thread(self) -> Thread {
         Thread {
@@ -416,6 +422,7 @@ impl SelectionThread {
     }
 }
 
+#[cfg(not(feature = "backend-postgres"))]
 #[derive(Debug)]
 struct SelectionThreadWithMetadent {
     id: Uuid,

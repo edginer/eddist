@@ -1,7 +1,11 @@
 mod authed_token;
 mod board;
 mod response;
+#[cfg(feature = "backend-postgres")]
+mod response_pg;
 mod thread;
+#[cfg(feature = "backend-postgres")]
+mod thread_pg;
 
 pub use authed_token::{AuthedTokenRepository, CreatingAuthedToken};
 pub use board::BoardRepository;
@@ -10,7 +14,11 @@ pub use response::ResponseRepository;
 pub use thread::{CreateThreadError, ThreadRepository, ThreadStatus};
 
 use sea_orm::DatabaseConnection;
-use sqlx::MySqlPool;
+
+#[cfg(not(feature = "backend-postgres"))]
+type Pool = sqlx::MySqlPool;
+#[cfg(feature = "backend-postgres")]
+type Pool = sqlx::PgPool;
 
 #[async_trait::async_trait]
 pub trait BbsRepository:
@@ -20,21 +28,24 @@ pub trait BbsRepository:
 
 #[derive(Debug, Clone)]
 pub struct BbsRepositoryImpl {
-    pub(super) pool: MySqlPool,
+    pub(super) pool: Pool,
     pub(super) db: DatabaseConnection,
 }
 
 impl BbsRepositoryImpl {
     pub fn new(db: DatabaseConnection) -> Self {
         // The remaining SQLx queries use a handle to the SeaORM-owned pool.
+        #[cfg(not(feature = "backend-postgres"))]
         let pool = db.get_mysql_connection_pool().clone();
+        #[cfg(feature = "backend-postgres")]
+        let pool = db.get_postgres_connection_pool().clone();
         Self { pool, db }
     }
 }
 
 impl BbsRepository for BbsRepositoryImpl {}
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "backend-postgres")))]
 mod tests {
     use super::*;
     use sea_orm::{

@@ -7,6 +7,8 @@ edition = "2024"
 
 [features]
 default = []
+# Selects the dialect of the remaining SQLx queries; the build then only accepts postgres:// URLs.
+backend-postgres = []
 
 [dependencies]
 anyhow.workspace = true
@@ -67,6 +69,6 @@ mimalloc = { workspace = true }
 [dev-dependencies]
 eddist-core = { workspace = true, features = ["test-utils"] }
 testcontainers.workspace = true
-testcontainers-modules.workspace = true
+testcontainers-modules = { workspace = true, features = ["postgres"] }
 axum-test.workspace = true
 metrics-util = { version = "0.20.4", default-features = false, features = ["debugging"] }
