@@ -1,8 +1,9 @@
 use anyhow::Result;
 use eddist_entity::{
     admin_role, admin_role_scope, admin_user, authed_token, board, board_cap, board_info,
-    board_ng_word, cap, captcha_config, daily_stats, idp, ng_word, notice, response,
-    server_settings, terms, thread, user, user_authed_token, user_idp_binding, user_restriction,
+    board_ng_word, cap, captcha_config, daily_response_lookup, daily_stats, idp, ng_word, notice,
+    response, server_settings, terms, thread, user, user_authed_token, user_idp_binding,
+    user_restriction,
 };
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
@@ -60,6 +61,7 @@ pub async fn run(mysql_url: &str, pg_url: &str) -> Result<()> {
     migrate_captcha_configs(&mysql, &pg).await?;
     migrate_server_settings(&mysql, &pg).await?;
     migrate_daily_stats(&mysql, &pg).await?;
+    migrate_daily_response_lookup(&mysql, &pg).await?;
 
     println!("\nDone.");
     Ok(())
@@ -604,7 +606,7 @@ async fn migrate_daily_stats(mysql: &DatabaseConnection, pg: &DatabaseConnection
             board_key: Set(row.board_key),
             total_responses: Set(row.total_responses),
             new_threads: Set(row.new_threads),
-            ..Default::default()
+            created_at: Set(row.created_at),
         })
         .collect::<Vec<_>>();
 
@@ -620,5 +622,39 @@ async fn migrate_daily_stats(mysql: &DatabaseConnection, pg: &DatabaseConnection
         .exec(pg)
         .await?;
     println!("daily_stats:            {count}");
+    Ok(())
+}
+
+async fn migrate_daily_response_lookup(
+    mysql: &DatabaseConnection,
+    pg: &DatabaseConnection,
+) -> Result<()> {
+    use daily_response_lookup::Column;
+
+    let mut pages = daily_response_lookup::Entity::find()
+        .order_by_asc(Column::DayJst)
+        .order_by_asc(Column::BoardId)
+        .order_by_asc(Column::AuthorId)
+        .order_by_asc(Column::CreatedAt)
+        .order_by_asc(Column::ResponseId)
+        .paginate(mysql, BATCH_SIZE);
+    let mut total = 0u64;
+
+    while let Some(rows) = pages.fetch_and_next().await? {
+        total += rows.len() as u64;
+        let models = rows
+            .into_iter()
+            .map(|row| daily_response_lookup::ActiveModel {
+                day_jst: Set(row.day_jst),
+                board_id: Set(row.board_id),
+                author_id: Set(row.author_id),
+                created_at: Set(row.created_at),
+                response_id: Set(row.response_id),
+            })
+            .collect::<Vec<_>>();
+        insert_no_conflict::<daily_response_lookup::Entity, _>(pg, models).await?;
+    }
+
+    println!("daily_response_lookup:  {total}");
     Ok(())
 }
