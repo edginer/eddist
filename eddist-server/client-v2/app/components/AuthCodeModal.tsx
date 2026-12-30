@@ -33,7 +33,7 @@ const AuthCodeModal = (props: AuthCodeModalProps) => {
               color="red"
               onClick={() => {
                 props.setOpenAuthCodeModal(false);
-                window.open("/auth-code", "_blank");
+                window.open(`/auth-code#code=${props.authCode}`, "_blank");
               }}
             >
               はい

@@ -152,6 +152,13 @@ impl<T: BbsRepository, E: CreationEventRepository>
             return Err(BbsPostAuthWithCodeError::FailedToFindAuthedToken.into());
         };
 
+        if let CodeOrigin::Prefilled { browser_edge_token } = &input.code_origin
+            && browser_edge_token.as_deref() != Some(token.token.as_str())
+        {
+            counter!("auth_code_failure", "reason" => "browser_mismatch").increment(1);
+            return Err(BbsPostAuthWithCodeError::BrowserMismatch.into());
+        }
+
         let now = Utc::now();
         if token.is_activation_expired(now) {
             counter!("auth_code_failure", "reason" => "expired").increment(1);
@@ -296,8 +303,16 @@ impl<T: BbsRepository, E: CreationEventRepository>
     }
 }
 
+pub enum CodeOrigin {
+    /// Not tied to a browser: the code may come from a dedicated BBS client with its own cookies.
+    Typed,
+    /// Filled in from a link, which anyone could have crafted with their own code.
+    Prefilled { browser_edge_token: Option<String> },
+}
+
 pub struct AuthWithCodeServiceInput {
     pub code: String,
+    pub code_origin: CodeOrigin,
     pub origin_ip: String,
     pub user_agent: String,
     pub asn_num: u32,

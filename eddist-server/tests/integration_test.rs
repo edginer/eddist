@@ -1160,6 +1160,69 @@ async fn test_auth_code_with_create_response() {
 }
 
 #[tokio::test]
+async fn test_prefilled_auth_code_requires_the_issuing_browser() {
+    let ctx = TestContext::new().await;
+    create_test_board(&ctx.pool, "prefill", "自動入力テスト板").await;
+    let form_data = encode_sjis_form(&[
+        ("bbs", "prefill"),
+        ("submit", "新規スレッド作成"),
+        ("subject", "自動入力テスト"),
+        ("FROM", ""),
+        ("mail", ""),
+        ("MESSAGE", "本文"),
+    ]);
+
+    for (prefilled, send_own_cookie, expected) in [
+        ("1", None, false),
+        ("1", Some(false), false),
+        ("1", Some(true), true),
+        ("", None, true),
+    ] {
+        let response = ctx
+            .server
+            .post("/test/bbs.cgi")
+            .content_type("application/x-www-form-urlencoded")
+            .bytes(Bytes::from(form_data.clone().into_bytes()))
+            .await;
+        let token = response.cookie("edge-token").value().to_string();
+        let (auth_code,): (String,) =
+            sqlx::query_as("SELECT auth_code FROM authed_tokens WHERE token = ?")
+                .bind(&token)
+                .fetch_one(&ctx.pool)
+                .await
+                .unwrap();
+
+        let mut request = ctx
+            .server
+            .post("/auth-code")
+            .form(&[("auth-code", auth_code.as_str()), ("prefilled", prefilled)]);
+        if let Some(own) = send_own_cookie {
+            let cookie = if own {
+                token.as_str()
+            } else {
+                "another-browser"
+            };
+            request = request.add_header(
+                HeaderName::from_static("cookie"),
+                HeaderValue::from_str(&format!("edge-token={cookie}")).unwrap(),
+            );
+        }
+        request.await;
+
+        let (validity,): (bool,) =
+            sqlx::query_as("SELECT validity FROM authed_tokens WHERE token = ?")
+                .bind(&token)
+                .fetch_one(&ctx.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            validity, expected,
+            "prefilled={prefilled:?} own_cookie={send_own_cookie:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_missing_edge_token_row_issues_auth_code_immediately() {
     let ctx = TestContext::new().await;
     let board_id = create_test_board(&ctx.pool, "missingtoken", "テスト板").await;
