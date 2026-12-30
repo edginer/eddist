@@ -1,10 +1,10 @@
 use anyhow::Context as _;
 use eddist_entity::{authed_token, idp, user, user_authed_token, user_idp_binding};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    FromQueryResult, IsolationLevel, JoinType, Order, QueryFilter, QueryOrder, QuerySelect,
-    RelationTrait, TransactionTrait,
-    sea_query::{Expr, InsertStatement, NullOrdering, Query},
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend,
+    EntityTrait, FromQueryResult, IsolationLevel, JoinType, Order, QueryFilter, QueryOrder,
+    QuerySelect, RelationTrait, TransactionTrait,
+    sea_query::{Expr, Func, InsertStatement, NullOrdering, Query},
 };
 use uuid::Uuid;
 
@@ -120,8 +120,14 @@ fn idp_binding_insert(input: &CreatingUser) -> InsertStatement {
         .to_owned()
 }
 
-fn token_binding_insert(user_id: Uuid, token_id: Uuid) -> InsertStatement {
+fn token_binding_insert(backend: DbBackend, user_id: Uuid, token_id: Uuid) -> InsertStatement {
     use user_authed_token::Column;
+    // PostgreSQL's CURRENT_TIMESTAMP is the transaction start, which can predate a binding
+    // committed while this one waited for the user lock and so change the canonical seed.
+    let now: Expr = match backend {
+        DbBackend::Postgres => Func::cust("statement_timestamp").into(),
+        _ => Expr::current_timestamp(),
+    };
     Query::insert()
         .into_table(user_authed_token::Entity)
         .columns([
@@ -135,8 +141,8 @@ fn token_binding_insert(user_id: Uuid, token_id: Uuid) -> InsertStatement {
             Expr::value(Uuid::now_v7()),
             Expr::value(user_id),
             Expr::value(token_id),
-            Expr::current_timestamp(),
-            Expr::current_timestamp(),
+            now.clone(),
+            now,
         ])
         .to_owned()
 }
@@ -160,7 +166,12 @@ async fn bind_in_transaction(
     {
         anyhow::bail!("user {user_id} not found");
     }
-    tx.execute(&token_binding_insert(user_id, token_id)).await?;
+    tx.execute(&token_binding_insert(
+        tx.get_database_backend(),
+        user_id,
+        token_id,
+    ))
+    .await?;
     log::info!(
         "update: bind_user_authed_token: user_id: {}, authed_token_id: {}",
         user_id,
@@ -375,7 +386,7 @@ pub struct CreatingUser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sea_orm::{DbBackend, QueryTrait};
+    use sea_orm::QueryTrait;
 
     #[test]
     fn user_lock_is_exclusive_in_both_dialects() {
@@ -398,14 +409,22 @@ mod tests {
             idp_id: Uuid::nil(),
             idp_sub: "hashed".into(),
         };
-        for (query, expected_parameters) in [
-            (user_insert(&input), 2),
-            (idp_binding_insert(&input), 4),
-            (token_binding_insert(input.user_id, Uuid::nil()), 3),
-        ] {
-            for backend in [DbBackend::MySql, DbBackend::Postgres] {
+        for backend in [DbBackend::MySql, DbBackend::Postgres] {
+            let binding_clock = match backend {
+                DbBackend::Postgres => "statement_timestamp()",
+                _ => "CURRENT_TIMESTAMP",
+            };
+            for (query, clock, expected_parameters) in [
+                (user_insert(&input), "CURRENT_TIMESTAMP", 2),
+                (idp_binding_insert(&input), "CURRENT_TIMESTAMP", 4),
+                (
+                    token_binding_insert(backend, input.user_id, Uuid::nil()),
+                    binding_clock,
+                    3,
+                ),
+            ] {
                 let statement = backend.build(&query);
-                assert_eq!(statement.sql.matches("CURRENT_TIMESTAMP").count(), 2);
+                assert_eq!(statement.sql.matches(clock).count(), 2, "{}", statement.sql);
                 assert_eq!(statement.values.unwrap().0.len(), expected_parameters);
             }
         }

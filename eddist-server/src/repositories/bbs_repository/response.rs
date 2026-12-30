@@ -1,9 +1,12 @@
+#[cfg(not(feature = "backend-postgres"))]
 use chrono::{NaiveDateTime, TimeZone, Utc};
 use eddist_core::domain::pubsub_repository::CreatingRes;
 use eddist_core::domain::res::ResView;
+#[cfg(not(feature = "backend-postgres"))]
 use sqlx::query;
 use uuid::Uuid;
 
+#[cfg(not(feature = "backend-postgres"))]
 use super::BbsRepositoryImpl;
 
 #[async_trait::async_trait]
@@ -12,6 +15,7 @@ pub trait ResponseRepository: Send + Sync + 'static {
     async fn create_response(&self, res: CreatingRes) -> anyhow::Result<()>;
 }
 
+#[cfg(not(feature = "backend-postgres"))]
 #[async_trait::async_trait]
 impl ResponseRepository for BbsRepositoryImpl {
     async fn get_responses(&self, thread_id: Uuid) -> anyhow::Result<Vec<ResView>> {
@@ -120,6 +124,7 @@ impl ResponseRepository for BbsRepositoryImpl {
     }
 }
 
+#[cfg(not(feature = "backend-postgres"))]
 #[derive(Debug)]
 struct SelectionRes {
     author_name: String,
