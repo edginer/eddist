@@ -135,16 +135,6 @@ impl<T: BbsRepository, E: CreationEventRepository>
                 });
         }
 
-        if let CodeOrigin::Prefilled { browser_edge_token } = &input.code_origin
-            && !unauthed_tokens.is_empty()
-            && !unauthed_tokens
-                .iter()
-                .any(|token| browser_edge_token.as_deref() == Some(token.token.as_str()))
-        {
-            counter!("auth_code_failure", "reason" => "browser_mismatch").increment(1);
-            return Err(BbsPostAuthWithCodeError::BrowserMismatch.into());
-        }
-
         // Handle auth_code collisions - if multiple unauthed tokens exist, delete them and return error
         if unauthed_tokens.len() > 1 {
             // Delete all unauthed tokens with this auth_code to resolve collision
@@ -161,6 +151,13 @@ impl<T: BbsRepository, E: CreationEventRepository>
             info_span!("failed to find authed token", code = %input.code);
             return Err(BbsPostAuthWithCodeError::FailedToFindAuthedToken.into());
         };
+
+        if let CodeOrigin::Prefilled { browser_edge_token } = &input.code_origin
+            && browser_edge_token.as_deref() != Some(token.token.as_str())
+        {
+            counter!("auth_code_failure", "reason" => "browser_mismatch").increment(1);
+            return Err(BbsPostAuthWithCodeError::BrowserMismatch.into());
+        }
 
         let now = Utc::now();
         if token.is_activation_expired(now) {
