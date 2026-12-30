@@ -18,7 +18,7 @@ use crate::{
     error::{BbsPostAuthWithCodeError, NEW_AUTHENTICATION_CLOSED_MESSAGE},
     services::{
         AppService,
-        auth_with_code_service::{AuthWithCodeServiceInput, AuthWithCodeServiceOutput},
+        auth_with_code_service::{AuthWithCodeServiceInput, AuthWithCodeServiceOutput, CodeOrigin},
         bind_token_to_user_service::BindTokenToUserServiceInput,
         server_settings_cache::ServerSettingKey,
     },
@@ -142,6 +142,13 @@ pub async fn post_auth_code(
     let rate_limit_token = jar
         .get("auth_rate_limit")
         .map(|cookie| cookie.value().to_string());
+    let code_origin = if form.get("prefilled").is_some_and(|v| v == "1") {
+        CodeOrigin::Prefilled {
+            browser_edge_token: jar.get("edge-token").map(|c| c.value().to_string()),
+        }
+    } else {
+        CodeOrigin::Typed
+    };
     let captcha_configs = state.ctx.captcha_configs.for_auth_code();
     let (Some(origin_ip), Some(user_agent), Some(asn_num)) = (
         get_origin_ip(&headers),
@@ -155,6 +162,7 @@ pub async fn post_auth_code(
         .auth_with_code()
         .execute(AuthWithCodeServiceInput {
             code,
+            code_origin,
             origin_ip: origin_ip.to_string(),
             user_agent: user_agent.to_string(),
             asn_num,

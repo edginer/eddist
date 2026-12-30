@@ -135,6 +135,16 @@ impl<T: BbsRepository, E: CreationEventRepository>
                 });
         }
 
+        if let CodeOrigin::Prefilled { browser_edge_token } = &input.code_origin
+            && !unauthed_tokens.is_empty()
+            && !unauthed_tokens
+                .iter()
+                .any(|token| browser_edge_token.as_deref() == Some(token.token.as_str()))
+        {
+            counter!("auth_code_failure", "reason" => "browser_mismatch").increment(1);
+            return Err(BbsPostAuthWithCodeError::BrowserMismatch.into());
+        }
+
         // Handle auth_code collisions - if multiple unauthed tokens exist, delete them and return error
         if unauthed_tokens.len() > 1 {
             // Delete all unauthed tokens with this auth_code to resolve collision
@@ -296,8 +306,16 @@ impl<T: BbsRepository, E: CreationEventRepository>
     }
 }
 
+pub enum CodeOrigin {
+    /// Not tied to a browser: the code may come from a dedicated BBS client with its own cookies.
+    Typed,
+    /// Filled in from a link, which anyone could have crafted with their own code.
+    Prefilled { browser_edge_token: Option<String> },
+}
+
 pub struct AuthWithCodeServiceInput {
     pub code: String,
+    pub code_origin: CodeOrigin,
     pub origin_ip: String,
     pub user_agent: String,
     pub asn_num: u32,
